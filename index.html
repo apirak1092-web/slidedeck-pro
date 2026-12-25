@@ -361,7 +361,7 @@
     <div id="rvJoinBox" class="rm-join">
       <div class="rm-join-card">
         <div class="rm-join-title">เข้าห้องตรวจสไลด์ (สำหรับอาจารย์)</div>
-        <div class="rv-join-note">ซูมดูรายละเอียดและวงแก้ด้วยปากกา/ลูกศร/วงกลมขึ้นสไลด์ผู้นำเสนอได้ทันที · ไม่สามารถเลื่อนสไลด์ของผู้นำเสนอได้</div>
+        <div class="rv-join-note">เปิดดูสไลด์หน้าอื่น ซูมดูรายละเอียด และวงแก้ด้วยปากกา/ลูกศร/วงกลมขึ้นสไลด์ผู้นำเสนอได้ทันที · เลื่อนเฉพาะจอคุณ ไม่กระทบจอผู้นำเสนอ</div>
         <input id="rvNameInput" class="input rv-name-input" type="text" maxlength="24" placeholder="ชื่อของคุณ (เช่น อ.สมชาย)" />
         <input id="rvJoinInput" class="rm-join-input" type="text" maxlength="6" autocapitalize="characters" placeholder="ABC123" />
         <button id="rvJoinBtn" class="btn btn-primary rm-join-btn" type="button">เข้าร่วมวงแก้สไลด์</button>
@@ -371,8 +371,12 @@
 
     <div class="rv-info-strip">
       <div class="rv-info-left">
-        <span id="rvSlideMeta" class="rv-slide-meta">จอ A · 0 / 0</span>
-        <div id="rvUsersBar" class="rv-legend"></div>
+        <div class="rv-page-nav" aria-label="เลื่อนดูสไลด์เฉพาะเครื่องอาจารย์">
+          <button id="rvPrevSlide" class="rm-mini-btn rv-nav-step" type="button" title="สไลด์ก่อนหน้า (เฉพาะเครื่องคุณ)" disabled>‹</button>
+          <span id="rvSlideMeta" class="rv-slide-meta">0 / 0</span>
+          <button id="rvNextSlide" class="rm-mini-btn rv-nav-step" type="button" title="สไลด์ถัดไป (เฉพาะเครื่องคุณ)" disabled>›</button>
+        </div>
+        <button id="rvFollowBtn" class="rv-follow-btn is-following hidden" type="button" title="กลับไปตามหน้าปัจจุบันของผู้นำเสนอ">● ตามจอจริง</button>
       </div>
       <div class="rv-zoom-controls" aria-label="ซูมเฉพาะเครื่องอาจารย์">
         <button id="rvZoomOut" class="rm-mini-btn" type="button" title="ซูมออก">−</button>
@@ -380,6 +384,7 @@
         <button id="rvZoomIn" class="rm-mini-btn" type="button" title="ซูมเข้า">+</button>
       </div>
     </div>
+    <div id="rvUsersBar" class="rv-legend rv-legend-strip hidden"></div>
 
     <div id="rvStageWrap" class="rv-stage-wrap">
       <img id="rvSlideImg" class="rv-slide-img hidden" alt="สไลด์สำหรับตรวจแก้" draggable="false" />

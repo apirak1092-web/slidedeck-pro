@@ -585,8 +585,9 @@
             ctx.restore();
           }
 
-          ctx.font = '600 12px "Noto Sans Thai", "Inter", sans-serif';
+          ctx.font = '600 9.5px "Noto Sans Thai", "Inter", sans-serif';
           ctx.textBaseline = 'middle';
+          const placedBadges = [];
           for (const st of state.strokes) {
             if (!st.isReviewer || !st.authorName || !st.points || !st.points.length) continue;
             const anchorPt = st.points[0];
@@ -594,19 +595,26 @@
             const py = r.top + anchorPt.y * r.drawH;
             const label = st.authorName;
             const tw = ctx.measureText(label).width;
-            const padX = 7;
+            const padX = 5;
             const bw = tw + padX * 2;
-            const bh = 20;
+            const bh = 14;
             const bx = clamp(px - bw / 2, r.left + 4, r.left + r.drawW - bw - 4);
-            const by = clamp(py - bh - 6, r.top + 4, r.top + r.drawH - bh - 4);
+            const by = clamp(py - bh - 4, r.top + 4, r.top + r.drawH - bh - 4);
+            const authorKey = st.authorId || label;
+            const tooClose = placedBadges.some((b) => b.author === authorKey && Math.hypot(b.x - bx, b.y - by) < 72);
+            if (tooClose) continue;
+            placedBadges.push({ author: authorKey, x: bx, y: by });
+
             ctx.save();
+            ctx.globalAlpha = 0.52;
             ctx.fillStyle = st.color || '#2563eb';
             ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 10);
+            if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 7);
             else ctx.rect(bx, by, bw, bh);
             ctx.fill();
+            ctx.globalAlpha = 0.88;
             ctx.fillStyle = '#ffffff';
-            ctx.fillText(label, bx + padX, by + bh / 2 + 0.5);
+            ctx.fillText(label, bx + padX, by + bh / 2 + 0.3);
             ctx.restore();
           }
         }
