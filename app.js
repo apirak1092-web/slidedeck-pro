@@ -146,7 +146,10 @@
     rvJoinInput: $('rvJoinInput'),
     rvJoinBtn: $('rvJoinBtn'),
     rvJoinError: $('rvJoinError'),
+    rvPrevSlide: $('rvPrevSlide'),
     rvSlideMeta: $('rvSlideMeta'),
+    rvNextSlide: $('rvNextSlide'),
+    rvFollowBtn: $('rvFollowBtn'),
     rvUsersBar: $('rvUsersBar'),
     rvZoomOut: $('rvZoomOut'),
     rvZoomReset: $('rvZoomReset'),
@@ -230,6 +233,7 @@
   const onlineProjectors = new Set();
   const stageSlideCache = new Map(); // key -> { canvas, w, h, deckId, page, origW, origH, ts }
   const remotePreviewCache = new Map(); // `${deckId}:${page}` -> { dataUrl, ts }
+  const reviewerPreviewCache = new Map(); // `${deckId}:${page}` -> { dataUrl, ts } (Full-HD for teachers)
   const previewTimers = new Map(); // displayId -> timerId
   const previewGen = new Map(); // displayId -> number
   const remoteCardEls = new Map(); // displayId -> card refs
@@ -654,6 +658,9 @@
     }
     for (const k of remotePreviewCache.keys()) {
       if (k.startsWith(`${deckId}:`)) remotePreviewCache.delete(k);
+    }
+    for (const k of reviewerPreviewCache.keys()) {
+      if (k.startsWith(`${deckId}:`)) reviewerPreviewCache.delete(k);
     }
 
     // Reset any displays pointing to the deleted deck (supports deleting down to 0 files)
@@ -1322,9 +1329,10 @@
       ctx.restore();
     }
 
-    // Draw crisp author name pill on each reviewer stroke so every teacher's mark is immediately identifiable
-    ctx.font = '600 11px "Noto Sans Thai", "Inter", sans-serif';
+    // Draw compact, translucent author name badge on reviewer strokes (deduplicated nearby per author)
+    ctx.font = '600 9px "Noto Sans Thai", "Inter", sans-serif';
     ctx.textBaseline = 'middle';
+    const placedBadges = [];
     for (const st of list) {
       if (!st.isReviewer || !st.authorName || !st.points || !st.points.length) continue;
       const anchorPt = st.points[0];
@@ -1332,20 +1340,27 @@
       const py = rect.top + anchorPt.y * rect.drawH;
       const label = st.authorName;
       const tw = ctx.measureText(label).width;
-      const padX = 6;
+      const padX = 4.5;
       const bw = tw + padX * 2;
-      const bh = 18;
+      const bh = 13;
       const bx = clamp(px - bw / 2, rect.left + 4, rect.left + rect.drawW - bw - 4);
-      const by = clamp(py - bh - 6, rect.top + 4, rect.top + rect.drawH - bh - 4);
+      const by = clamp(py - bh - 4, rect.top + 4, rect.top + rect.drawH - bh - 4);
+
+      const authorKey = st.authorId || label;
+      const tooClose = placedBadges.some((b) => b.author === authorKey && Math.hypot(b.x - bx, b.y - by) < 64);
+      if (tooClose) continue;
+      placedBadges.push({ author: authorKey, x: bx, y: by });
 
       ctx.save();
+      ctx.globalAlpha = 0.52;
       ctx.fillStyle = st.color || '#2563eb';
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 9);
+      if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 6.5);
       else ctx.rect(bx, by, bw, bh);
       ctx.fill();
+      ctx.globalAlpha = 0.88;
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(label, bx + padX, by + bh / 2 + 0.5);
+      ctx.fillText(label, bx + padX, by + bh / 2 + 0.3);
       ctx.restore();
     }
     ctx.restore();
@@ -2097,6 +2112,74 @@
     }
   }
 
+  function putReviewerPreviewCache(key, dataUrl) {
+    reviewerPreviewCache.set(key, { dataUrl, ts: Date.now() });
+    const MAX_RV_CACHE = 24;
+    while (reviewerPreviewCache.size > MAX_RV_CACHE) {
+      let oldestKey = null;
+      let oldestTs = Infinity;
+      for (const [k, v] of reviewerPreviewCache.entries()) {
+        if (v.ts < oldestTs) {
+          oldestTs = v.ts;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      reviewerPreviewCache.delete(oldestKey);
+    }
+  }
+
+  async function renderSlidePreviewDataUrl(deck, pageNum, { hd = false } = {}) {
+    if (!deck) return null;
+    const p = clamp(parseInt(pageNum, 10) || 1, 1, deck.pageCount || 1);
+    const cache = hd ? reviewerPreviewCache : remotePreviewCache;
+    const cacheKey = `${deck.id}:${p}`;
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      cached.ts = Date.now();
+      return cached.dataUrl;
+    }
+    const doc = pdfDocs.get(deck.id);
+    if (!doc) return null;
+    try {
+      const maxDim = hd ? 2048 : 900;
+      const c = document.createElement('canvas');
+      if (isPptxDoc(doc)) {
+        const scale = Math.min(maxDim / Math.max(1, doc.slideWidth), maxDim / Math.max(1, doc.slideHeight));
+        c.width = Math.max(1, Math.round(doc.slideWidth * scale));
+        c.height = Math.max(1, Math.round(doc.slideHeight * scale));
+        const ctx = c.getContext('2d', { alpha: false });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        doc.renderSlideToCanvas(p, ctx, c.width, c.height);
+      } else {
+        const page = await doc.getPage(p);
+        const vp0 = page.getViewport({ scale: 1 });
+        const scale = Math.min(maxDim / vp0.width, maxDim / vp0.height);
+        const vp = page.getViewport({ scale });
+        c.width = Math.max(1, Math.round(vp.width));
+        c.height = Math.max(1, Math.round(vp.height));
+        const ctx = c.getContext('2d', { alpha: false });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, c.width, c.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      }
+      let dataUrl = c.toDataURL('image/webp', hd ? 0.90 : 0.80);
+      if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
+        dataUrl = c.toDataURL('image/jpeg', hd ? 0.92 : 0.80);
+      }
+      c.width = 0;
+      c.height = 0;
+      if (hd) putReviewerPreviewCache(cacheKey, dataUrl);
+      else putRemotePreviewCache(cacheKey, dataUrl);
+      return dataUrl;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function buildReviewerUrl() {
     const base = (dom.customBaseUrl.value.trim() || getDefaultBaseUrl()).split('#')[0].split('?')[0];
     return `${base}?review=${encodeURIComponent(state.roomCode)}`;
@@ -2200,14 +2283,16 @@
     state.reviewerConns.forEach((_, c) => { if (c.open) c.send(payload); });
   }
 
-  function broadcastStrokesToReviewers(d, targetConn) {
+  function broadcastStrokesToReviewers(d, targetConn, pageOverride) {
     if (!d) return;
     if (!state.reviewerConns.size && !targetConn) return;
+    const p = pageOverride || d.page;
+    const key = d.deckId ? `${d.deckId}:${p}` : null;
     const msg = {
       type: 'STROKES_SYNC',
       displayId: d.id,
-      page: d.page,
-      strokes: d.deckId ? (state.strokes[strokeKey(d)] || []) : []
+      page: p,
+      strokes: key ? (state.strokes[key] || []) : []
     };
     if (targetConn) {
       if (targetConn.open) targetConn.send(msg);
@@ -2216,14 +2301,39 @@
     }
   }
 
-  function handleReviewerCmd(conn, cmd) {
+  async function handleReviewerCmd(conn, cmd) {
     const user = state.reviewerConns.get(conn);
     if (!user || !cmd || !cmd.type) return;
 
-    // STRICT ROLE GUARD: Reviewers can ONLY draw/undo/clear their own strokes — NEVER change slides/zoom/black/lock!
+    // STRICT ROLE GUARD: Reviewers can ONLY browse slides locally on their own device and draw/undo/clear their own strokes — NEVER change presenter's slides/zoom/black/lock!
     const d = getDisplayById(cmd.displayId) || getActiveDisplay();
     if (!d || !d.deckId) return;
-    const key = strokeKey(d);
+    const deck = getDeckById(d.deckId);
+    if (!deck) return;
+
+    // Independent slide browsing on the teacher's own screen (NEVER changes d.page on presenter/projector!)
+    if (cmd.type === 'RV_REQUEST_SLIDE') {
+      const reqPage = clamp(parseInt(cmd.page, 10) || d.page, 1, deck.pageCount || 1);
+      const dataUrl = await renderSlidePreviewDataUrl(deck, reqPage, { hd: true });
+      const key = `${d.deckId}:${reqPage}`;
+      if (conn.open) {
+        conn.send({
+          type: 'RV_SLIDE_DATA',
+          displayId: d.id,
+          deckId: d.deckId,
+          page: reqPage,
+          hostPage: d.page,
+          total: deck.pageCount || 0,
+          dataUrl,
+          strokes: state.strokes[key] || []
+        });
+      }
+      return;
+    }
+
+    const targetPage = clamp(parseInt(cmd.page, 10) || d.page, 1, deck.pageCount || 1);
+    const key = `${d.deckId}:${targetPage}`;
+    const isPresenterCurrentPage = targetPage === d.page;
 
     if (cmd.type === 'RV_STROKE_UPDATE' || cmd.type === 'RV_STROKE_DONE') {
       if (!Array.isArray(cmd.points) || cmd.points.length < 2) return;
@@ -2251,18 +2361,22 @@
       if (existingIdx >= 0) list[existingIdx] = strokeObj;
       else list.push(strokeObj);
 
-      if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
-      syncProjector(d);
-      broadcastStrokesToReviewers(d);
+      if (isPresenterCurrentPage) {
+        if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+        syncProjector(d);
+      }
+      broadcastStrokesToReviewers(d, null, targetPage);
     } else if (cmd.type === 'RV_ERASE_STROKE') {
       const list = state.strokes[key];
       if (!list || !cmd.strokeId) return;
       const before = list.length;
       state.strokes[key] = list.filter((st) => !(st.id === cmd.strokeId && st.authorId === user.id));
       if (state.strokes[key].length !== before) {
-        if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
-        syncProjector(d);
-        broadcastStrokesToReviewers(d);
+        if (isPresenterCurrentPage) {
+          if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+          syncProjector(d);
+        }
+        broadcastStrokesToReviewers(d, null, targetPage);
       }
     } else if (cmd.type === 'RV_UNDO') {
       const list = state.strokes[key];
@@ -2273,15 +2387,19 @@
           break;
         }
       }
-      if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
-      syncProjector(d);
-      broadcastStrokesToReviewers(d);
+      if (isPresenterCurrentPage) {
+        if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+        syncProjector(d);
+      }
+      broadcastStrokesToReviewers(d, null, targetPage);
     } else if (cmd.type === 'RV_CLEAR_MINE') {
       if (!state.strokes[key]) return;
       state.strokes[key] = state.strokes[key].filter((st) => st.authorId !== user.id);
-      if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
-      syncProjector(d);
-      broadcastStrokesToReviewers(d);
+      if (isPresenterCurrentPage) {
+        if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+        syncProjector(d);
+      }
+      broadcastStrokesToReviewers(d, null, targetPage);
     }
   }
 
@@ -2426,55 +2544,24 @@
     const gen = (previewGen.get(d.id) || 0) + 1;
     previewGen.set(d.id, gen);
 
-    let dataUrl = null;
-    if (deck) {
-      const cacheKey = `${deck.id}:${d.page}`;
-      const cached = remotePreviewCache.get(cacheKey);
-      if (cached) {
-        cached.ts = Date.now();
-        dataUrl = cached.dataUrl;
-      } else {
-        const doc = pdfDocs.get(deck.id);
-        if (doc) {
-          try {
-            const maxDim = 800;
-            const c = document.createElement('canvas');
-            if (isPptxDoc(doc)) {
-              const scale = Math.min(maxDim / Math.max(1, doc.slideWidth), maxDim / Math.max(1, doc.slideHeight));
-              c.width = Math.max(1, Math.round(doc.slideWidth * scale));
-              c.height = Math.max(1, Math.round(doc.slideHeight * scale));
-              const ctx = c.getContext('2d', { alpha: false });
-              doc.renderSlideToCanvas(d.page, ctx, c.width, c.height);
-            } else {
-              const page = await doc.getPage(d.page);
-              if (!targetConn && previewGen.get(d.id) !== gen) return;
-              const vp0 = page.getViewport({ scale: 1 });
-              const scale = Math.min(maxDim / vp0.width, maxDim / vp0.height);
-              const vp = page.getViewport({ scale });
-              c.width = Math.max(1, Math.round(vp.width));
-              c.height = Math.max(1, Math.round(vp.height));
-              const ctx = c.getContext('2d', { alpha: false });
-              ctx.fillStyle = '#fff';
-              ctx.fillRect(0, 0, c.width, c.height);
-              await page.render({ canvasContext: ctx, viewport: vp }).promise;
-            }
-            dataUrl = c.toDataURL('image/jpeg', 0.78);
-            c.width = 0;
-            c.height = 0;
-            putRemotePreviewCache(cacheKey, dataUrl);
-          } catch (_) {}
-        }
-      }
-    }
+    const targetIsReviewer = !!(targetConn && state.reviewerConns.has(targetConn));
+    const needRemote = targetConn ? !targetIsReviewer : state.remoteConns.size > 0;
+    const needReviewer = targetConn ? targetIsReviewer : state.reviewerConns.size > 0;
+
+    const [remoteDataUrl, reviewerDataUrl] = await Promise.all([
+      needRemote && deck ? renderSlidePreviewDataUrl(deck, d.page, { hd: false }) : Promise.resolve(null),
+      needReviewer && deck ? renderSlidePreviewDataUrl(deck, d.page, { hd: true }) : Promise.resolve(null)
+    ]);
 
     if (!targetConn && previewGen.get(d.id) !== gen) return;
 
     const hasVideo = getSlideVideosForDisplay(d).length > 0;
-    const msg = {
+    const baseMsg = {
       type: 'PREVIEW',
       displayId: d.id,
-      dataUrl,
+      deckId: deck ? deck.id : null,
       page: deck ? d.page : 0,
+      hostPage: deck ? d.page : 0,
       total: deck ? deck.pageCount : 0,
       zoom: d.zoom,
       panX: d.panX,
@@ -2486,11 +2573,20 @@
       strokes: deck ? (state.strokes[strokeKey(d)] || []) : [],
       note
     };
+
     if (targetConn) {
-      if (targetConn.open) targetConn.send(msg);
+      if (targetConn.open) {
+        targetConn.send({ ...baseMsg, dataUrl: targetIsReviewer ? reviewerDataUrl : remoteDataUrl });
+      }
     } else {
-      state.remoteConns.forEach((c) => { if (c.open) c.send(msg); });
-      state.reviewerConns.forEach((_, c) => { if (c.open) c.send(msg); });
+      if (needRemote) {
+        const remoteMsg = { ...baseMsg, dataUrl: remoteDataUrl };
+        state.remoteConns.forEach((c) => { if (c.open) c.send(remoteMsg); });
+      }
+      if (needReviewer) {
+        const reviewerMsg = { ...baseMsg, dataUrl: reviewerDataUrl };
+        state.reviewerConns.forEach((_, c) => { if (c.open) c.send(reviewerMsg); });
+      }
     }
   }
 
@@ -3353,9 +3449,53 @@
   function ensureReviewerScreen(id) {
     const rv = state.reviewerClient;
     if (!rv.screens[id]) {
-      rv.screens[id] = { dataUrl: null, page: 0, total: 0, strokes: [] };
+      rv.screens[id] = {
+        deckId: null,
+        dataUrl: null,
+        page: 0,
+        hostPage: 0,
+        total: 0,
+        followHost: true,
+        strokes: [],
+        pageCache: new Map() // pageNum -> { dataUrl, strokes }
+      };
     }
     return rv.screens[id];
+  }
+
+  function cacheReviewerPage(scr, pageNum, dataUrl, strokes) {
+    if (!scr || !pageNum || !dataUrl) return;
+    scr.pageCache.set(pageNum, { dataUrl, strokes: Array.isArray(strokes) ? strokes : [] });
+    if (scr.pageCache.size > 12) {
+      const firstKey = scr.pageCache.keys().next().value;
+      if (firstKey !== undefined) scr.pageCache.delete(firstKey);
+    }
+  }
+
+  function requestReviewerSlide(displayId, targetPage, { followHost = false } = {}) {
+    const rv = state.reviewerClient;
+    const scr = ensureReviewerScreen(displayId);
+    if (!scr.total || scr.total <= 0) return;
+    const p = clamp(parseInt(targetPage, 10) || 1, 1, scr.total);
+    scr.followHost = followHost;
+    scr.page = p;
+    rv.redoStack = [];
+    if (rv.localDraft && rv.localDraft.displayId === displayId) rv.localDraft = null;
+    rv.zoom = 1;
+    rv.panX = 0;
+    rv.panY = 0;
+
+    // Show cached HD slide immediately while fetching fresh strokes from host
+    const cached = scr.pageCache.get(p);
+    if (cached) {
+      scr.dataUrl = cached.dataUrl;
+      scr.strokes = cached.strokes;
+    }
+    if (displayId === rv.viewDisplay) renderReviewerStage();
+
+    if (rv.conn && rv.conn.open) {
+      rv.conn.send({ type: 'RV_REQUEST_SLIDE', displayId, page: p });
+    }
   }
 
   function renderReviewerDisplayTabs() {
@@ -3382,7 +3522,9 @@
 
   function renderReviewerClientUsers() {
     const rv = state.reviewerClient;
-    dom.rvUsersBar.innerHTML = (rv.users || []).map((u) => (
+    const users = rv.users || [];
+    dom.rvUsersBar.classList.toggle('hidden', users.length === 0);
+    dom.rvUsersBar.innerHTML = users.map((u) => (
       `<span class="rv-user-pill"><span class="rv-dot" style="background:${escapeHtml(u.color)}"></span>${escapeHtml(u.name)}</span>`
     )).join('');
   }
@@ -3465,7 +3607,7 @@
     const scr = ensureReviewerScreen(rv.viewDisplay);
     const w = Math.max(1, dom.rvStageWrap.clientWidth);
     const h = Math.max(1, dom.rvStageWrap.clientHeight);
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
     const cw = Math.round(w * dpr);
     const ch = Math.round(h * dpr);
     if (dom.rvDrawCanvas.width !== cw || dom.rvDrawCanvas.height !== ch) {
@@ -3479,7 +3621,7 @@
 
     const rect = getReviewerImageRect();
     const list = [...(scr.strokes || [])];
-    if (rv.localDraft && rv.localDraft.displayId === rv.viewDisplay) {
+    if (rv.localDraft && rv.localDraft.displayId === rv.viewDisplay && rv.localDraft.page === scr.page) {
       const idx = list.findIndex((st) => st.id === rv.localDraft.id);
       if (idx >= 0) list[idx] = rv.localDraft;
       else list.push(rv.localDraft);
@@ -3490,7 +3632,21 @@
   function renderReviewerStage() {
     const rv = state.reviewerClient;
     const scr = ensureReviewerScreen(rv.viewDisplay);
-    dom.rvSlideMeta.textContent = `จอ ${rv.viewDisplay} · ${scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0'}`;
+    dom.rvSlideMeta.textContent = scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0';
+    dom.rvPrevSlide.disabled = scr.total <= 1 || scr.page <= 1;
+    dom.rvNextSlide.disabled = scr.total <= 1 || scr.page >= scr.total;
+
+    if (scr.total > 0) {
+      dom.rvFollowBtn.classList.remove('hidden');
+      const isFollowing = scr.followHost !== false && scr.page === scr.hostPage;
+      dom.rvFollowBtn.classList.toggle('is-following', isFollowing);
+      dom.rvFollowBtn.classList.toggle('is-detached', !isFollowing);
+      dom.rvFollowBtn.textContent = isFollowing
+        ? '● ตามจอจริง'
+        : `↩ ตามจอจริง (หน้า ${scr.hostPage || 1})`;
+    } else {
+      dom.rvFollowBtn.classList.add('hidden');
+    }
 
     if (scr.dataUrl) {
       dom.rvSlideImg.onload = () => applyReviewerTransform();
@@ -3586,21 +3742,53 @@
           } else if (msg.type === 'PREVIEW') {
             const id = msg.displayId || rv.displays[0] || 'A';
             const scr = ensureReviewerScreen(id);
-            const pageChanged = scr.page !== (msg.page || 0);
-            scr.dataUrl = msg.dataUrl || null;
-            scr.page = msg.page || 0;
+            const deckChanged = (msg.deckId || null) !== scr.deckId;
+            if (deckChanged) {
+              scr.deckId = msg.deckId || null;
+              scr.pageCache.clear();
+              scr.followHost = true;
+            }
+            scr.hostPage = msg.hostPage || msg.page || 0;
             scr.total = msg.total || 0;
-            if (Array.isArray(msg.strokes)) scr.strokes = msg.strokes;
-            if (pageChanged) {
-              rv.redoStack = [];
-              if (rv.localDraft && rv.localDraft.displayId === id) rv.localDraft = null;
+            if (msg.dataUrl && scr.hostPage > 0) {
+              cacheReviewerPage(scr, scr.hostPage, msg.dataUrl, msg.strokes);
+            }
+            // Only auto-switch the teacher's view if they are following live (or deck changed / not yet loaded)
+            if (scr.followHost !== false || deckChanged || !scr.page || !scr.dataUrl) {
+              const pageChanged = scr.page !== scr.hostPage;
+              scr.page = scr.hostPage;
+              scr.dataUrl = msg.dataUrl || null;
+              if (Array.isArray(msg.strokes)) scr.strokes = msg.strokes;
+              if (pageChanged) {
+                rv.redoStack = [];
+                if (rv.localDraft && rv.localDraft.displayId === id) rv.localDraft = null;
+              }
             }
             if (id === rv.viewDisplay) renderReviewerStage();
+          } else if (msg.type === 'RV_SLIDE_DATA') {
+            const id = msg.displayId || rv.displays[0] || 'A';
+            const scr = ensureReviewerScreen(id);
+            if (msg.deckId) scr.deckId = msg.deckId;
+            scr.hostPage = msg.hostPage || scr.hostPage;
+            scr.total = msg.total || scr.total;
+            if (msg.dataUrl && msg.page > 0) {
+              cacheReviewerPage(scr, msg.page, msg.dataUrl, msg.strokes);
+            }
+            if (msg.page === scr.page) {
+              scr.dataUrl = msg.dataUrl || scr.dataUrl;
+              if (Array.isArray(msg.strokes)) scr.strokes = msg.strokes;
+              if (id === rv.viewDisplay) renderReviewerStage();
+            }
           } else if (msg.type === 'STROKES_SYNC') {
             const id = msg.displayId || rv.displays[0] || 'A';
             const scr = ensureReviewerScreen(id);
-            scr.strokes = Array.isArray(msg.strokes) ? msg.strokes : [];
-            if (id === rv.viewDisplay) drawReviewerCanvas();
+            const incomingStrokes = Array.isArray(msg.strokes) ? msg.strokes : [];
+            const cached = msg.page ? scr.pageCache.get(msg.page) : null;
+            if (cached) cached.strokes = incomingStrokes;
+            if (!msg.page || msg.page === scr.page) {
+              scr.strokes = incomingStrokes;
+              if (id === rv.viewDisplay) drawReviewerCanvas();
+            }
           }
         });
 
@@ -3663,6 +3851,23 @@
       else dom.rvJoinBox.classList.remove('hidden');
     });
 
+    // Local Slide Navigation (ONLY changes the teacher's own screen — NEVER moves presenter's slide!)
+    dom.rvPrevSlide.addEventListener('click', () => {
+      const rv = state.reviewerClient;
+      const scr = ensureReviewerScreen(rv.viewDisplay);
+      if (scr.page > 1) requestReviewerSlide(rv.viewDisplay, scr.page - 1, { followHost: false });
+    });
+    dom.rvNextSlide.addEventListener('click', () => {
+      const rv = state.reviewerClient;
+      const scr = ensureReviewerScreen(rv.viewDisplay);
+      if (scr.page < scr.total) requestReviewerSlide(rv.viewDisplay, scr.page + 1, { followHost: false });
+    });
+    dom.rvFollowBtn.addEventListener('click', () => {
+      const rv = state.reviewerClient;
+      const scr = ensureReviewerScreen(rv.viewDisplay);
+      if (scr.hostPage > 0) requestReviewerSlide(rv.viewDisplay, scr.hostPage, { followHost: true });
+    });
+
     // Local Zoom controls (only affects teacher's own screen!)
     dom.rvZoomOut.addEventListener('click', () => setReviewerZoom(state.reviewerClient.zoom - 0.25));
     dom.rvZoomReset.addEventListener('click', () => setReviewerZoom(1));
@@ -3691,12 +3896,12 @@
       // Save popped stroke for Redo
       for (let i = (scr.strokes || []).length - 1; i >= 0; i--) {
         if (scr.strokes[i].authorId === rv.me.id) {
-          rv.redoStack.push({ displayId: rv.viewDisplay, stroke: scr.strokes[i] });
+          rv.redoStack.push({ displayId: rv.viewDisplay, page: scr.page, stroke: scr.strokes[i] });
           break;
         }
       }
       navigator.vibrate?.(10);
-      sendRv({ type: 'RV_UNDO', displayId: rv.viewDisplay });
+      sendRv({ type: 'RV_UNDO', displayId: rv.viewDisplay, page: scr.page });
     });
 
     dom.rvRedoBtn.addEventListener('click', () => {
@@ -3707,6 +3912,7 @@
       sendRv({
         type: 'RV_STROKE_DONE',
         displayId: item.displayId,
+        page: item.page,
         strokeId: item.stroke.id,
         shape: item.stroke.shape || 'free',
         width: item.stroke.width,
@@ -3716,9 +3922,11 @@
     });
 
     dom.rvClearMineBtn.addEventListener('click', () => {
-      state.reviewerClient.redoStack = [];
+      const rv = state.reviewerClient;
+      const scr = ensureReviewerScreen(rv.viewDisplay);
+      rv.redoStack = [];
       navigator.vibrate?.(12);
-      sendRv({ type: 'RV_CLEAR_MINE', displayId: state.reviewerClient.viewDisplay });
+      sendRv({ type: 'RV_CLEAR_MINE', displayId: rv.viewDisplay, page: scr.page });
     });
 
     // Mouse wheel local zoom on desktop/tablet trackpad
@@ -3801,6 +4009,7 @@
 
       if (!rv.me || !rv.conn || !rv.conn.open) return;
 
+      const scr = ensureReviewerScreen(rv.viewDisplay);
       drawPointerId = e.pointerId;
       cachedBox = dom.rvStageWrap.getBoundingClientRect();
       cachedRect = getReviewerImageRect();
@@ -3809,11 +4018,10 @@
 
       // Object Eraser mode: erase YOUR OWN stroke touched at (x, y)
       if (rv.tool === 'eraser') {
-        const scr = ensureReviewerScreen(rv.viewDisplay);
         const hit = findMyStrokeNearPoint(scr, rv.me.id, x, y, 0.032 / Math.max(1, rv.zoom * 0.7));
         if (hit) {
-          rv.redoStack.push({ displayId: rv.viewDisplay, stroke: hit });
-          sendRv({ type: 'RV_ERASE_STROKE', displayId: rv.viewDisplay, strokeId: hit.id });
+          rv.redoStack.push({ displayId: rv.viewDisplay, page: scr.page, stroke: hit });
+          sendRv({ type: 'RV_ERASE_STROKE', displayId: rv.viewDisplay, page: scr.page, strokeId: hit.id });
         }
         return;
       }
@@ -3825,6 +4033,7 @@
       rv.localDraft = {
         id: `${rv.me.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         displayId: rv.viewDisplay,
+        page: scr.page,
         authorId: rv.me.id,
         authorName: rv.me.name,
         isReviewer: true,
@@ -3876,8 +4085,8 @@
         const scr = ensureReviewerScreen(rv.viewDisplay);
         const hit = findMyStrokeNearPoint(scr, rv.me.id, x, y, 0.032 / Math.max(1, rv.zoom * 0.7));
         if (hit) {
-          rv.redoStack.push({ displayId: rv.viewDisplay, stroke: hit });
-          sendRv({ type: 'RV_ERASE_STROKE', displayId: rv.viewDisplay, strokeId: hit.id });
+          rv.redoStack.push({ displayId: rv.viewDisplay, page: scr.page, stroke: hit });
+          sendRv({ type: 'RV_ERASE_STROKE', displayId: rv.viewDisplay, page: scr.page, strokeId: hit.id });
         }
         return;
       }
@@ -3893,6 +4102,7 @@
           sendRv({
             type: 'RV_STROKE_UPDATE',
             displayId: rv.localDraft.displayId,
+            page: rv.localDraft.page,
             strokeId: rv.localDraft.id,
             shape: rv.localDraft.shape,
             width: rv.localDraft.width,
@@ -3913,6 +4123,7 @@
           sendRv({
             type: 'RV_STROKE_UPDATE',
             displayId: rv.localDraft.displayId,
+            page: rv.localDraft.page,
             strokeId: rv.localDraft.id,
             shape: 'free',
             width: rv.localDraft.width,
@@ -3948,6 +4159,7 @@
           sendRv({
             type: 'RV_STROKE_DONE',
             displayId: draft.displayId,
+            page: draft.page,
             strokeId: draft.id,
             shape: draft.shape,
             width: draft.width,
