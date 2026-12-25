@@ -436,6 +436,30 @@
         drawOverlay();
       }
 
+      const TRAIL_TTL_MS = 380;
+      const laserTrail = [];
+      let overlayRafId = 0;
+
+      function hexToRgba(hex, alpha) {
+        const clean = String(hex || '#ef4444').replace('#', '');
+        const full = clean.length === 3
+          ? clean.split('').map((c) => c + c).join('')
+          : clean.padEnd(6, '0');
+        const n = parseInt(full.slice(0, 6), 16);
+        const r = (n >> 16) & 255;
+        const g = (n >> 8) & 255;
+        const b = n & 255;
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      }
+
+      function scheduleOverlayDraw() {
+        if (overlayRafId) return;
+        overlayRafId = requestAnimationFrame(() => {
+          overlayRafId = 0;
+          if (drawOverlay()) scheduleOverlayDraw();
+        });
+      }
+
       function drawOverlay() {
         const { w: stageW, h: stageH } = getStageSize();
         const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -448,7 +472,7 @@
         const ctx = el.overlay.getContext('2d');
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, ow, oh);
-        if (!state.deckId || !lastRect) return;
+        if (!state.deckId || !lastRect) return false;
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const r = lastRect;
@@ -477,24 +501,83 @@
         }
         ctx.restore();
 
+        const now = performance.now();
+        let hasLiveTrail = false;
+        if (laserTrail.length > 0) {
+          let wIdx = 0;
+          for (let i = 0; i < laserTrail.length; i++) {
+            if (now - laserTrail[i].t < TRAIL_TTL_MS) laserTrail[wIdx++] = laserTrail[i];
+          }
+          laserTrail.length = wIdx;
+          if (laserTrail.length >= 2) {
+            hasLiveTrail = true;
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let i = 1; i < laserTrail.length; i++) {
+              const p0 = laserTrail[i - 1];
+              const p1 = laserTrail[i];
+              const alpha = clamp(1 - (now - p1.t) / TRAIL_TTL_MS, 0, 1);
+              ctx.strokeStyle = hexToRgba(p1.color || '#ef4444', alpha * 0.85);
+              ctx.lineWidth = Math.max(2, alpha * 10);
+              ctx.beginPath();
+              ctx.moveTo(r.left + p0.x * r.drawW, r.top + p0.y * r.drawH);
+              ctx.lineTo(r.left + p1.x * r.drawW, r.top + p1.y * r.drawH);
+              ctx.stroke();
+            }
+            ctx.restore();
+          } else if (laserTrail.length === 1) {
+            hasLiveTrail = true;
+          }
+        }
+
         if (state.laser && state.laser.active) {
           const lx = r.left + state.laser.x * r.drawW;
           const ly = r.top + state.laser.y * r.drawH;
-          const grad = ctx.createRadialGradient(lx, ly, 1, lx, ly, 11);
-          grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-          grad.addColorStop(0.28, 'rgba(239, 68, 68, 0.95)');
-          grad.addColorStop(0.6, 'rgba(239, 68, 68, 0.35)');
-          grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(lx, ly, 11, 0, Math.PI * 2);
-          ctx.fill();
+          const color = state.laser.color || '#ef4444';
+          const style = state.laser.style || 'dot';
 
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(lx, ly, 2.2, 0, Math.PI * 2);
-          ctx.fill();
+          if (style === 'ring') {
+            const radius = Math.max(16, Math.min(34, r.drawW * 0.022));
+            ctx.save();
+            ctx.fillStyle = hexToRgba(color, 0.14);
+            ctx.beginPath();
+            ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3.5;
+            ctx.shadowColor = hexToRgba(color, 0.85);
+            ctx.shadowBlur = 12;
+            ctx.beginPath();
+            ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(lx, ly, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          } else {
+            const outerR = style === 'trail' ? 11 : 13;
+            const grad = ctx.createRadialGradient(lx, ly, 1, lx, ly, outerR);
+            grad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+            grad.addColorStop(0.28, hexToRgba(color, 0.95));
+            grad.addColorStop(0.62, hexToRgba(color, 0.35));
+            grad.addColorStop(1, hexToRgba(color, 0));
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(lx, ly, outerR, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(lx, ly, 2.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
+        return hasLiveTrail;
       }
 
       async function cancelActiveRender() {
@@ -1142,7 +1225,13 @@
             }
           } else if (msg.type === 'LASER_UPDATE' && msg.displayId === displayId) {
             state.laser = msg.laser || null;
-            drawOverlay();
+            if (state.laser && state.laser.active && state.laser.style === 'trail') {
+              laserTrail.push({ x: state.laser.x, y: state.laser.y, t: performance.now(), color: state.laser.color || '#ef4444' });
+              if (laserTrail.length > 40) laserTrail.splice(0, laserTrail.length - 40);
+            } else if (state.laser && state.laser.active && state.laser.style !== 'trail') {
+              laserTrail.length = 0;
+            }
+            scheduleOverlayDraw();
           }
         };
 

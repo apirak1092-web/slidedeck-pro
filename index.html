@@ -103,6 +103,11 @@
 
           <div class="tool-group">
             <button id="btnLaser" class="btn" type="button" title="เลเซอร์ (P)">เลเซอร์</button>
+            <select id="desktopLaserStyle" class="select select-xs hidden" title="รูปแบบเลเซอร์">
+              <option value="dot">จุดเลเซอร์</option>
+              <option value="ring">วงแหวน</option>
+              <option value="trail">หางแสง</option>
+            </select>
             <button id="btnPen" class="btn" type="button" title="ปากกา">ปากกา</button>
             <button id="btnUndo" class="btn" type="button" title="ย้อนกลับ (Ctrl+Z)">ย้อนกลับ</button>
             <button id="btnClearDraw" class="btn" type="button" title="ล้างเส้น (C)">ล้างเส้น</button>
@@ -167,6 +172,8 @@
     <div id="fsWrap" class="fs-wrap">
       <canvas id="fsBaseCanvas" class="stage-canvas"></canvas>
       <canvas id="fsOverlayCanvas" class="stage-canvas overlay"></canvas>
+      <div id="fsBlackMask" class="screen-mask mask-black hidden"></div>
+      <div id="fsWhiteMask" class="screen-mask mask-white hidden"></div>
     </div>
     <div class="fs-hud">
       <button id="fsPrev" class="btn btn-dark" type="button">◀</button>
@@ -224,14 +231,18 @@
     </div>
   </div>
 
-  <!-- ================= MOBILE REMOTE APP (100dvh SINGLE SCREEN) ================= -->
+  <!-- ================= MOBILE REMOTE APP (DUAL-SCREEN SCROLLABLE + LASER MODES) ================= -->
   <div id="remoteApp" class="remote-app hidden">
     <header class="rm-top">
       <div class="rm-top-left">
         <span id="rmRoomStatus" class="rm-status">ยังไม่เชื่อมต่อ</span>
+        <button id="rmReconnectBtn" class="btn btn-xs hidden" type="button">เชื่อมใหม่</button>
       </div>
       <div id="rmTargets" class="rm-targets"></div>
-      <button id="rmBackToHost" class="btn btn-xs" type="button">หน้าคอม</button>
+      <div class="rm-top-right">
+        <button id="rmLayoutToggle" class="btn btn-xs is-active" type="button" title="สลับมุมมอง 2 จอ / 1 จอ">2 จอ</button>
+        <button id="rmBackToHost" class="btn btn-xs" type="button">หน้าคอม</button>
+      </div>
     </header>
 
     <div id="rmJoinBox" class="rm-join">
@@ -243,37 +254,41 @@
       </div>
     </div>
 
-    <div class="rm-preview-area">
-      <div id="rmPreviewWrap" class="rm-preview-wrap">
-        <img id="rmPreviewImg" class="rm-preview-img hidden" alt="พรีวิวสไลด์" draggable="false" />
-        <div id="rmPreviewEmpty" class="rm-preview-empty">รอภาพสไลด์จากคอมพิวเตอร์...</div>
-        <div id="rmBadge" class="rm-badge hidden">ปักหมุดค้าง</div>
-        <div id="rmPanHint" class="rm-pan-hint hidden">ลากเพื่อเลื่อนภาพ · ถ่าง 2 นิ้วซูม</div>
-        <div id="rmPreviewLaserDot" class="rm-laser-dot hidden"></div>
+    <!-- Mode Switcher Bar: Control (Scroll/Pan/Zoom) vs Laser vs Notes -->
+    <div class="rm-mode-bar">
+      <div class="rm-mode-seg" role="tablist" aria-label="โหมดควบคุมพรีวิว">
+        <button id="rmModeControl" class="rm-mode-btn active" type="button" role="tab" aria-selected="true">เลื่อน / ซูม</button>
+        <button id="rmModeLaser" class="rm-mode-btn" type="button" role="tab" aria-selected="false">เลเซอร์</button>
+        <button id="rmModeNote" class="rm-mode-btn" type="button" role="tab" aria-selected="false">โน้ต <span id="rmNoteDot" class="note-dot hidden"></span></button>
       </div>
-      <div class="rm-zoom-bar">
-        <button id="rmZoomOut" class="btn btn-xs" type="button">−</button>
-        <button id="rmZoomReset" class="btn btn-xs btn-mono" type="button">100%</button>
-        <button id="rmZoomIn" class="btn btn-xs" type="button">+</button>
-        <span id="rmPageInfo" class="rm-page-info">0 / 0</span>
+
+      <!-- Laser Options (Visible when Laser Mode is active) -->
+      <div id="rmLaserBar" class="rm-laser-bar hidden">
+        <div class="rm-laser-styles" role="group" aria-label="รูปแบบเลเซอร์">
+          <button class="rm-chip active" data-laser-style="dot" type="button">จุด</button>
+          <button class="rm-chip" data-laser-style="ring" type="button">วงแหวน</button>
+          <button class="rm-chip" data-laser-style="trail" type="button">หางแสง</button>
+        </div>
+        <div class="rm-laser-colors" role="group" aria-label="สีเลเซอร์">
+          <button class="rm-color-dot active" data-laser-color="#ef4444" style="--dot:#ef4444" type="button" aria-label="สีแดง"></button>
+          <button class="rm-color-dot" data-laser-color="#22c55e" style="--dot:#22c55e" type="button" aria-label="สีเขียว"></button>
+          <button class="rm-color-dot" data-laser-color="#3b82f6" style="--dot:#3b82f6" type="button" aria-label="สีน้ำเงิน"></button>
+          <button class="rm-color-dot" data-laser-color="#facc15" style="--dot:#facc15" type="button" aria-label="สีเหลือง"></button>
+        </div>
       </div>
     </div>
 
-    <div class="rm-mid">
-      <div class="rm-tabs">
-        <button id="rmTabPad" class="rm-tab active" type="button">เลเซอร์ Touchpad</button>
-        <button id="rmTabNote" class="rm-tab" type="button">โน้ตผู้บรรยาย <span id="rmNoteDot" class="note-dot hidden"></span></button>
+    <!-- Scrollable Dual-Screen / Multi-Screen Preview Container -->
+    <div id="rmPreviewScroll" class="rm-preview-scroll">
+      <div id="rmScreenStack" class="rm-screen-stack"></div>
+    </div>
+
+    <!-- Speaker Notes Panel (Shown when Note mode is selected) -->
+    <div id="rmNotePanel" class="rm-note-panel hidden">
+      <div class="rm-note-head">
+        <span id="rmNoteScreenLabel">โน้ตผู้บรรยาย — จอ A</span>
       </div>
-      <div id="rmPadPanel" class="rm-panel">
-        <div id="rmTouchpad" class="rm-touchpad">
-          <img id="rmPadImg" class="rm-pad-img hidden" alt="พรีวิวพื้นที่ชี้เลเซอร์" draggable="false" />
-          <div id="rmPadLabel" class="rm-pad-label">แตะหรือลากเพื่อชี้เลเซอร์บนจอ</div>
-          <div id="rmLaserDot" class="rm-laser-dot hidden"></div>
-        </div>
-      </div>
-      <div id="rmNotePanel" class="rm-panel hidden">
-        <div id="rmNoteText" class="rm-note-text">ไม่มีโน้ตสำหรับหน้านี้</div>
-      </div>
+      <div id="rmNoteText" class="rm-note-text">ไม่มีโน้ตสำหรับหน้านี้</div>
     </div>
 
     <footer class="rm-bottom">
