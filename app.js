@@ -7,7 +7,9 @@
   const CHANNEL_NAME = 'slidedeck_pro_v1';
   const NOTES_KEY = 'slidedeck_notes_v1';
   const BASE_URL_KEY = 'slidedeck_qr_base_v1';
-  const REMOTE_STYLE_ID = 'remoteViewportFixStyle';
+  const MAX_STAGE_CACHE = 6;
+  const MAX_REMOTE_PREVIEW_CACHE = 16;
+  const TRAIL_TTL_MS = 380;
 
   const $ = (id) => document.getElementById(id);
   const bc = ('BroadcastChannel' in window) ? new BroadcastChannel(CHANNEL_NAME) : null;
@@ -41,6 +43,7 @@
     btnZoomReset: $('btnZoomReset'),
     btnZoomIn: $('btnZoomIn'),
     btnLaser: $('btnLaser'),
+    desktopLaserStyle: $('desktopLaserStyle'),
     btnPen: $('btnPen'),
     btnUndo: $('btnUndo'),
     btnClearDraw: $('btnClearDraw'),
@@ -60,6 +63,8 @@
     fsWrap: $('fsWrap'),
     fsBaseCanvas: $('fsBaseCanvas'),
     fsOverlayCanvas: $('fsOverlayCanvas'),
+    fsBlackMask: $('fsBlackMask'),
+    fsWhiteMask: $('fsWhiteMask'),
     fsPageInfo: $('fsPageInfo'),
     fsPrev: $('fsPrev'),
     fsNext: $('fsNext'),
@@ -86,31 +91,23 @@
     toast: $('toast'),
     // Mobile Remote
     rmRoomStatus: $('rmRoomStatus'),
+    rmReconnectBtn: $('rmReconnectBtn'),
+    rmLayoutToggle: $('rmLayoutToggle'),
     rmBackToHost: $('rmBackToHost'),
     rmTargets: $('rmTargets'),
     rmJoinBox: $('rmJoinBox'),
     rmJoinInput: $('rmJoinInput'),
     rmJoinBtn: $('rmJoinBtn'),
     rmJoinError: $('rmJoinError'),
-    rmPreviewWrap: $('rmPreviewWrap'),
-    rmPreviewImg: $('rmPreviewImg'),
-    rmPreviewEmpty: $('rmPreviewEmpty'),
-    rmBadge: $('rmBadge'),
-    rmPanHint: $('rmPanHint'),
-    rmPreviewLaserDot: $('rmPreviewLaserDot'),
-    rmZoomOut: $('rmZoomOut'),
-    rmZoomReset: $('rmZoomReset'),
-    rmZoomIn: $('rmZoomIn'),
-    rmPageInfo: $('rmPageInfo'),
-    rmTabPad: $('rmTabPad'),
-    rmTabNote: $('rmTabNote'),
+    rmModeControl: $('rmModeControl'),
+    rmModeLaser: $('rmModeLaser'),
+    rmModeNote: $('rmModeNote'),
     rmNoteDot: $('rmNoteDot'),
-    rmPadPanel: $('rmPadPanel'),
-    rmTouchpad: $('rmTouchpad'),
-    rmPadImg: $('rmPadImg'),
-    rmPadLabel: $('rmPadLabel'),
-    rmLaserDot: $('rmLaserDot'),
+    rmLaserBar: $('rmLaserBar'),
+    rmPreviewScroll: $('rmPreviewScroll'),
+    rmScreenStack: $('rmScreenStack'),
     rmNotePanel: $('rmNotePanel'),
+    rmNoteScreenLabel: $('rmNoteScreenLabel'),
     rmNoteText: $('rmNoteText'),
     rmPrev: $('rmPrev'),
     rmBlack: $('rmBlack'),
@@ -127,10 +124,13 @@
     ],
     activeDisplayId: 'A',
     tool: 'none', // 'none' | 'laser' | 'pen'
+    desktopLaserStyle: 'dot', // 'dot' | 'ring' | 'trail'
+    desktopLaserColor: '#ef4444',
     screens: [],
     notes: loadNotes(),
     strokes: {}, // key `${deckId}:${page}` -> [{ color, width, points }]
-    laser: {}, // displayId -> { active, x, y }
+    laser: {}, // displayId -> { active, x, y, style, color }
+    laserTrails: {}, // displayId -> [{ x, y, t, color }]
     timer: { running: false, sec: 0, iv: null },
     wakeLock: null,
     roomCode: genRoomCode(),
@@ -140,14 +140,14 @@
     remoteClient: {
       peer: null,
       conn: null,
-      zoom: 1,
-      panX: 0,
-      panY: 0,
-      locked: false,
-      black: false,
-      page: 0,
-      total: 0,
-      displays: ['A', 'B']
+      lastRoom: '',
+      displays: ['A', 'B'],
+      screens: {}, // displayId -> { dataUrl, page, total, zoom, panX, panY, locked, black, note, interacting }
+      layout: 'dual', // 'dual' | 'single'
+      mode: 'control', // 'control' | 'laser' | 'note'
+      laserStyle: 'dot', // 'dot' | 'ring' | 'trail'
+      laserColor: '#ef4444',
+      activeCardTarget: 'A'
     }
   };
 
@@ -155,6 +155,11 @@
   const memBuffers = new Map(); // fallback if IndexedDB unavailable
   const popWins = new Map(); // displayId -> Window
   const onlineProjectors = new Set();
+  const stageSlideCache = new Map(); // key -> { canvas, w, h, deckId, page, origW, origH, ts }
+  const remotePreviewCache = new Map(); // `${deckId}:${page}` -> { dataUrl, ts }
+  const previewTimers = new Map(); // displayId -> timerId
+  const previewGen = new Map(); // displayId -> number
+  const remoteCardEls = new Map(); // displayId -> card refs
 
   let stageRect = null;
   let stageOrig = { w: 1920, h: 1080 };
@@ -168,14 +173,13 @@
 
   let nextTask = null;
   let nextGen = 0;
-  let previewTimer = null;
   let wheelTimer = null;
+  let resizeTimer = null;
+  let noteSyncTimer = null;
   let toastTimer = null;
+  let overlayRafId = 0;
   let thumbQueue = [];
   let thumbRunning = false;
-
-  let remoteFixActive = false;
-  let remoteModifiedAncestors = [];
 
   // ================= HELPERS =================
   function makeDisplay(id) {
@@ -394,28 +398,28 @@
             d.zoom = clamp(p.zoom || 1, 1, 4);
             d.panX = d.zoom <= 1.005 ? 0 : (p.panX || 0);
             d.panY = d.zoom <= 1.005 ? 0 : (p.panY || 0);
-            onDisplayChanged(d);
+            onDisplayChanged(d, true, false);
             break;
           case 'SET_PAN':
             if (p.deckId && p.deckId !== d.deckId) break;
             if (typeof p.page === 'number' && p.page !== d.page) break;
             d.panX = p.panX || 0;
             d.panY = p.panY || 0;
-            onDisplayChanged(d);
+            onDisplayChanged(d, true, false);
             break;
           case 'TOGGLE_LOCK':
             d.locked = !d.locked;
-            onDisplayChanged(d, false);
+            onDisplayChanged(d, false, false);
             break;
           case 'TOGGLE_BLACK':
             d.black = !d.black;
             if (d.black) d.white = false;
-            onDisplayChanged(d, false);
+            onDisplayChanged(d, false, false);
             break;
           case 'TOGGLE_WHITE':
             d.white = !d.white;
             if (d.white) d.black = false;
-            onDisplayChanged(d, false);
+            onDisplayChanged(d, false, false);
             break;
         }
       }
@@ -502,9 +506,19 @@
     }
     await dbDeleteDeck(deckId);
 
-    // Clear strokes for removed deck
+    // Clear strokes & caches for removed deck
     for (const key of Object.keys(state.strokes)) {
       if (key.startsWith(`${deckId}:`)) delete state.strokes[key];
+    }
+    for (const [k, v] of stageSlideCache.entries()) {
+      if (v.deckId === deckId) {
+        v.canvas.width = 0;
+        v.canvas.height = 0;
+        stageSlideCache.delete(k);
+      }
+    }
+    for (const k of remotePreviewCache.keys()) {
+      if (k.startsWith(`${deckId}:`)) remotePreviewCache.delete(k);
     }
 
     // Reset any displays pointing to the deleted deck (supports deleting down to 0 files)
@@ -543,8 +557,169 @@
     renderDisplayCards();
   }
 
-  // ================= VECTOR RENDERING =================
-  async function renderPdfToCanvas({ doc, pageNum, canvas, overlayCanvas, wrap, zoom, panX, panY, surround, genRef, taskRef, setRect, setOrig, drawOverlayFn }) {
+  // ================= VECTOR RENDERING & LASER =================
+  function putStageSlideCache(key, entry) {
+    if (stageSlideCache.has(key)) {
+      const old = stageSlideCache.get(key);
+      if (old.canvas !== entry.canvas) {
+        old.canvas.width = 0;
+        old.canvas.height = 0;
+      }
+    }
+    stageSlideCache.set(key, { ...entry, ts: Date.now() });
+    while (stageSlideCache.size > MAX_STAGE_CACHE) {
+      let oldestKey = null;
+      let oldestTs = Infinity;
+      for (const [k, v] of stageSlideCache.entries()) {
+        if (v.ts < oldestTs) {
+          oldestTs = v.ts;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      const victim = stageSlideCache.get(oldestKey);
+      victim.canvas.width = 0;
+      victim.canvas.height = 0;
+      stageSlideCache.delete(oldestKey);
+    }
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = String(hex || '#ef4444').replace('#', '');
+    const full = clean.length === 3
+      ? clean.split('').map((c) => c + c).join('')
+      : clean.padEnd(6, '0');
+    const n = parseInt(full.slice(0, 6), 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function recordLaserPoint(displayId, laserObj) {
+    if (!laserObj || !laserObj.active) {
+      if (laserObj === null) {
+        // Let existing trail fade naturally instead of abrupt vanish
+        return;
+      }
+      return;
+    }
+    if (laserObj.style === 'trail') {
+      if (!state.laserTrails[displayId]) state.laserTrails[displayId] = [];
+      const arr = state.laserTrails[displayId];
+      arr.push({ x: laserObj.x, y: laserObj.y, t: performance.now(), color: laserObj.color || '#ef4444' });
+      if (arr.length > 40) arr.splice(0, arr.length - 40);
+    } else if (state.laserTrails[displayId]?.length) {
+      state.laserTrails[displayId] = [];
+    }
+  }
+
+  function drawLaserEffect(ctx, rect, laser, trailArr) {
+    const now = performance.now();
+    let hasLiveTrail = false;
+
+    if (trailArr && trailArr.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < trailArr.length; i++) {
+        if (now - trailArr[i].t < TRAIL_TTL_MS) {
+          trailArr[writeIdx++] = trailArr[i];
+        }
+      }
+      trailArr.length = writeIdx;
+
+      if (trailArr.length >= 2) {
+        hasLiveTrail = true;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 1; i < trailArr.length; i++) {
+          const p0 = trailArr[i - 1];
+          const p1 = trailArr[i];
+          const age = (now - p1.t) / TRAIL_TTL_MS;
+          const alpha = clamp(1 - age, 0, 1);
+          const x0 = rect.left + p0.x * rect.drawW;
+          const y0 = rect.top + p0.y * rect.drawH;
+          const x1 = rect.left + p1.x * rect.drawW;
+          const y1 = rect.top + p1.y * rect.drawH;
+          ctx.strokeStyle = hexToRgba(p1.color || '#ef4444', alpha * 0.85);
+          ctx.lineWidth = Math.max(2, alpha * 9);
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (trailArr.length === 1) {
+        hasLiveTrail = true;
+      }
+    }
+
+    if (laser && laser.active) {
+      const lx = rect.left + laser.x * rect.drawW;
+      const ly = rect.top + laser.y * rect.drawH;
+      const color = laser.color || '#ef4444';
+      const style = laser.style || 'dot';
+
+      if (style === 'ring') {
+        const radius = Math.max(14, Math.min(28, rect.drawW * 0.022));
+        ctx.save();
+        ctx.fillStyle = hexToRgba(color, 0.14);
+        ctx.beginPath();
+        ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.shadowColor = hexToRgba(color, 0.85);
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        const outerR = style === 'trail' ? 10 : 12;
+        const grad = ctx.createRadialGradient(lx, ly, 1, lx, ly, outerR);
+        grad.addColorStop(0, 'rgba(255,255,255,0.96)');
+        grad.addColorStop(0.28, hexToRgba(color, 0.95));
+        grad.addColorStop(0.62, hexToRgba(color, 0.35));
+        grad.addColorStop(1, hexToRgba(color, 0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(lx, ly, outerR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    return hasLiveTrail;
+  }
+
+  function scheduleActiveOverlayDraw() {
+    if (overlayRafId) return;
+    overlayRafId = requestAnimationFrame(() => {
+      overlayRafId = 0;
+      const d = getActiveDisplay();
+      const needMoreMain = drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d);
+      let needMoreFs = false;
+      if (!dom.fsModal.classList.contains('hidden')) {
+        needMoreFs = drawOverlayLayer(dom.fsOverlayCanvas, dom.fsWrap, fsRect, d);
+      }
+      if (needMoreMain || needMoreFs) {
+        scheduleActiveOverlayDraw();
+      }
+    });
+  }
+
+  async function renderPdfToCanvas({ doc, deckId, pageNum, canvas, overlayCanvas, wrap, zoom, panX, panY, surround, genRef, taskRef, setRect, setOrig, drawOverlayFn }) {
     if (!doc || !wrap) {
       const ctx = canvas.getContext('2d');
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -561,59 +736,132 @@
     taskRef.cancel();
 
     try {
-      const page = await doc.getPage(clamp(pageNum, 1, doc.numPages));
+      const clampedPage = clamp(pageNum, 1, doc.numPages);
+      const effDpr = computeEffDpr(stageW, stageH);
+      const bw = Math.max(1, Math.round(stageW * effDpr));
+      const bh = Math.max(1, Math.round(stageH * effDpr));
+      const isBaseZoom = Math.abs(zoom - 1) < 0.01;
+
+      // Instant 0ms cache blit at 100% zoom if exact size is already cached
+      if (isBaseZoom && deckId) {
+        for (const entry of stageSlideCache.values()) {
+          if (entry.deckId === deckId && entry.page === clampedPage) {
+            const rect = computeRect(stageW, stageH, entry.origW, entry.origH, 1, 0, 0);
+            const rw = Math.max(1, Math.round(rect.drawW * effDpr));
+            const rh = Math.max(1, Math.round(rect.drawH * effDpr));
+            if (entry.w === rw && entry.h === rh) {
+              entry.ts = Date.now();
+              setOrig({ w: entry.origW, h: entry.origH });
+              if (canvas.width !== bw || canvas.height !== bh) {
+                canvas.width = bw;
+                canvas.height = bh;
+              }
+              const bctx = canvas.getContext('2d', { alpha: false });
+              bctx.fillStyle = surround;
+              bctx.fillRect(0, 0, bw, bh);
+              bctx.imageSmoothingEnabled = false;
+              bctx.drawImage(entry.canvas, Math.round(rect.left * effDpr), Math.round(rect.top * effDpr));
+              canvas.style.transform = '';
+              if (overlayCanvas) overlayCanvas.style.transform = '';
+              setRect(rect);
+              if (drawOverlayFn) drawOverlayFn();
+              return;
+            }
+          }
+        }
+      }
+
+      const page = await doc.getPage(clampedPage);
       if (myGen !== genRef.current()) return;
 
       const baseVp = page.getViewport({ scale: 1 });
       setOrig({ w: baseVp.width, h: baseVp.height });
       const rect = computeRect(stageW, stageH, baseVp.width, baseVp.height, zoom, panX, panY);
-      const effDpr = computeEffDpr(stageW, stageH);
-      const bw = Math.max(1, Math.round(stageW * effDpr));
-      const bh = Math.max(1, Math.round(stageH * effDpr));
-      const vp = page.getViewport({ scale: rect.fitScale * zoom * effDpr });
-
-      const tmp = document.createElement('canvas');
-      tmp.width = bw;
-      tmp.height = bh;
-      const tctx = tmp.getContext('2d', { alpha: false });
-      tctx.fillStyle = surround;
-      tctx.fillRect(0, 0, bw, bh);
-
       const rx = Math.round(rect.left * effDpr);
       const ry = Math.round(rect.top * effDpr);
-      const rw = Math.round(rect.drawW * effDpr);
-      const rh = Math.round(rect.drawH * effDpr);
-      tctx.fillStyle = '#ffffff';
-      tctx.fillRect(rx, ry, rw, rh);
+      const rw = Math.max(1, Math.round(rect.drawW * effDpr));
+      const rh = Math.max(1, Math.round(rect.drawH * effDpr));
+      const vp = page.getViewport({ scale: rect.fitScale * zoom * effDpr });
 
-      tctx.save();
-      tctx.beginPath();
-      tctx.rect(rx, ry, rw, rh);
-      tctx.clip();
-      const task = page.render({
-        canvasContext: tctx,
-        viewport: vp,
-        transform: [1, 0, 0, 1, rx, ry]
-      });
-      taskRef.set(task);
-      await task.promise;
-      tctx.restore();
+      if (isBaseZoom && deckId) {
+        // Render cleanly at (0,0) with no transform shift & store in LRU cache
+        const slideCanvas = document.createElement('canvas');
+        slideCanvas.width = rw;
+        slideCanvas.height = rh;
+        const sctx = slideCanvas.getContext('2d', { alpha: false });
+        sctx.fillStyle = '#ffffff';
+        sctx.fillRect(0, 0, rw, rh);
+        const task = page.render({ canvasContext: sctx, viewport: vp, intent: 'display', background: '#ffffff' });
+        taskRef.set(task);
+        await task.promise;
 
-      if (myGen === genRef.current()) {
-        if (canvas.width !== bw || canvas.height !== bh) {
-          canvas.width = bw;
-          canvas.height = bh;
+        if (myGen === genRef.current()) {
+          const cacheKey = `${deckId}:${clampedPage}:${rw}x${rh}`;
+          putStageSlideCache(cacheKey, {
+            canvas: slideCanvas,
+            w: rw,
+            h: rh,
+            deckId,
+            page: clampedPage,
+            origW: baseVp.width,
+            origH: baseVp.height
+          });
+          if (canvas.width !== bw || canvas.height !== bh) {
+            canvas.width = bw;
+            canvas.height = bh;
+          }
+          const bctx = canvas.getContext('2d', { alpha: false });
+          bctx.fillStyle = surround;
+          bctx.fillRect(0, 0, bw, bh);
+          bctx.imageSmoothingEnabled = false;
+          bctx.drawImage(slideCanvas, rx, ry);
+          canvas.style.transform = '';
+          if (overlayCanvas) overlayCanvas.style.transform = '';
+          setRect(rect);
+          if (drawOverlayFn) drawOverlayFn();
+        } else {
+          slideCanvas.width = 0;
+          slideCanvas.height = 0;
         }
-        const bctx = canvas.getContext('2d', { alpha: false });
-        bctx.imageSmoothingEnabled = false;
-        bctx.drawImage(tmp, 0, 0);
-        canvas.style.transform = '';
-        if (overlayCanvas) overlayCanvas.style.transform = '';
-        setRect(rect);
-        if (drawOverlayFn) drawOverlayFn();
+      } else {
+        const tmp = document.createElement('canvas');
+        tmp.width = bw;
+        tmp.height = bh;
+        const tctx = tmp.getContext('2d', { alpha: false });
+        tctx.fillStyle = surround;
+        tctx.fillRect(0, 0, bw, bh);
+        tctx.fillStyle = '#ffffff';
+        tctx.fillRect(rx, ry, rw, rh);
+
+        tctx.save();
+        tctx.beginPath();
+        tctx.rect(rx, ry, rw, rh);
+        tctx.clip();
+        const task = page.render({
+          canvasContext: tctx,
+          viewport: vp,
+          transform: [1, 0, 0, 1, rx, ry]
+        });
+        taskRef.set(task);
+        await task.promise;
+        tctx.restore();
+
+        if (myGen === genRef.current()) {
+          if (canvas.width !== bw || canvas.height !== bh) {
+            canvas.width = bw;
+            canvas.height = bh;
+          }
+          const bctx = canvas.getContext('2d', { alpha: false });
+          bctx.imageSmoothingEnabled = false;
+          bctx.drawImage(tmp, 0, 0);
+          canvas.style.transform = '';
+          if (overlayCanvas) overlayCanvas.style.transform = '';
+          setRect(rect);
+          if (drawOverlayFn) drawOverlayFn();
+        }
+        tmp.width = 0;
+        tmp.height = 0;
       }
-      tmp.width = 0;
-      tmp.height = 0;
     } catch (err) {
       if (err && err.name === 'RenderingCancelledException') return;
       console.error('[Render]', err);
@@ -635,7 +883,7 @@
     const ctx = canvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, ow, oh);
-    if (!display || !display.deckId || !rect) return;
+    if (!display || !display.deckId || !rect) return false;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.save();
@@ -662,26 +910,11 @@
     ctx.restore();
 
     const laser = state.laser[display.id];
-    if (laser && laser.active) {
-      const lx = rect.left + laser.x * rect.drawW;
-      const ly = rect.top + laser.y * rect.drawH;
-      const grad = ctx.createRadialGradient(lx, ly, 1, lx, ly, 11);
-      grad.addColorStop(0, 'rgba(255,255,255,0.95)');
-      grad.addColorStop(0.28, 'rgba(239,68,68,0.95)');
-      grad.addColorStop(0.6, 'rgba(239,68,68,0.35)');
-      grad.addColorStop(1, 'rgba(239,68,68,0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(lx, ly, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fff';
-      ctx.beginPath();
-      ctx.arc(lx, ly, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    const trail = state.laserTrails[display.id];
+    return drawLaserEffect(ctx, rect, laser, trail);
   }
 
-  function renderMainStage() {
+  function updateStageToolbar() {
     const d = getActiveDisplay();
     const deck = getDeckById(d.deckId);
     dom.stageDisplayLabel.textContent = d.label;
@@ -694,15 +927,33 @@
     dom.btnBlack.classList.toggle('is-active', d.black);
     dom.btnWhite.classList.toggle('is-active', d.white);
     dom.btnLaser.classList.toggle('is-active', state.tool === 'laser');
+    dom.desktopLaserStyle?.classList.toggle('hidden', state.tool !== 'laser');
     dom.btnPen.classList.toggle('is-active', state.tool === 'pen');
     dom.stageWrap.classList.toggle('can-pan', state.tool === 'none' && d.zoom > 1.001);
     dom.stageWrap.classList.toggle('tool-pen', state.tool === 'pen');
     dom.stageWrap.classList.toggle('tool-laser', state.tool === 'laser');
-    dom.noteInput.value = deck ? (state.notes[strokeKey(d)] || '') : '';
+    if (document.activeElement !== dom.noteInput) {
+      dom.noteInput.value = deck ? (state.notes[strokeKey(d)] || '') : '';
+    }
+    if (!dom.fsModal.classList.contains('hidden')) {
+      dom.fsPageInfo.textContent = deck ? `${d.page} / ${deck.pageCount}` : '0 / 0';
+      dom.fsZoomReset.textContent = `${Math.round(d.zoom * 100)}%`;
+      dom.fsLock.classList.toggle('is-active', d.locked);
+      dom.fsBlack.classList.toggle('is-active', d.black);
+      dom.fsBlackMask?.classList.toggle('hidden', !d.black);
+      dom.fsWhiteMask?.classList.toggle('hidden', !d.white || d.black);
+    }
+  }
+
+  function renderMainStage() {
+    const d = getActiveDisplay();
+    const deck = getDeckById(d.deckId);
+    updateStageToolbar();
 
     const doc = deck ? pdfDocs.get(deck.id) : null;
     renderPdfToCanvas({
       doc,
+      deckId: deck ? deck.id : null,
       pageNum: d.page,
       canvas: dom.baseCanvas,
       overlayCanvas: dom.overlayCanvas,
@@ -736,10 +987,13 @@
     dom.fsZoomReset.textContent = `${Math.round(d.zoom * 100)}%`;
     dom.fsLock.classList.toggle('is-active', d.locked);
     dom.fsBlack.classList.toggle('is-active', d.black);
+    dom.fsBlackMask?.classList.toggle('hidden', !d.black);
+    dom.fsWhiteMask?.classList.toggle('hidden', !d.white || d.black);
 
     const doc = deck ? pdfDocs.get(deck.id) : null;
     renderPdfToCanvas({
       doc,
+      deckId: deck ? deck.id : null,
       pageNum: d.page,
       canvas: dom.fsBaseCanvas,
       overlayCanvas: dom.fsOverlayCanvas,
@@ -951,7 +1205,7 @@
       if (scSel) scSel.addEventListener('change', (e) => { d.screenIndex = e.target.value; });
       card.querySelector('.dc-lock').addEventListener('click', () => {
         d.locked = !d.locked;
-        onDisplayChanged(d, false);
+        onDisplayChanged(d, false, false);
       });
       card.querySelector('.dc-pop').addEventListener('click', () => openProjector(d));
       card.querySelector('.dc-prev').addEventListener('click', () => stepDisplay(d, -1));
@@ -966,26 +1220,24 @@
   }
 
   // ================= DISPLAY ACTIONS =================
-  function onDisplayChanged(d, reRenderStage = true) {
+  function onDisplayChanged(d, reRenderStage = true, imageChanged = true) {
     syncProjector(d);
     renderDisplayCards();
     if (d.id === state.activeDisplayId) {
       if (reRenderStage) renderMainStage();
-      else {
-        dom.stageLockBadge.classList.toggle('hidden', !d.locked);
-        dom.btnLock.classList.toggle('is-active', d.locked);
-        dom.btnBlack.classList.toggle('is-active', d.black);
-        dom.btnWhite.classList.toggle('is-active', d.white);
-      }
+      else updateStageToolbar();
       renderSlidePlaylist();
     }
-    scheduleRemotePreview(d.id);
+    if (imageChanged) scheduleRemotePreview(d.id);
+    else sendRemoteState(d.id);
   }
 
   function refreshActiveViews() {
     renderMainStage();
-    state.displays.forEach((d) => syncProjector(d));
-    scheduleRemotePreview(state.remoteTarget);
+    state.displays.forEach((d) => {
+      syncProjector(d);
+      scheduleRemotePreview(d.id);
+    });
   }
 
   function stepDisplay(d, delta) {
@@ -1002,7 +1254,7 @@
     d.zoom = 1;
     d.panX = 0;
     d.panY = 0;
-    onDisplayChanged(d);
+    onDisplayChanged(d, true, true);
   }
 
   function setZoomAt(d, newZoom, focusClientX, focusClientY, wrapEl, rectObj, origObj) {
@@ -1011,7 +1263,7 @@
       d.zoom = z;
       d.panX = 0;
       d.panY = 0;
-      onDisplayChanged(d);
+      onDisplayChanged(d, true, false);
       return;
     }
     const stageW = Math.max(1, wrapEl.clientWidth);
@@ -1048,7 +1300,7 @@
     clearTimeout(wheelTimer);
     wheelTimer = setTimeout(() => {
       if (d.deckId === targetDeckId && d.page === targetPage) {
-        onDisplayChanged(d);
+        onDisplayChanged(d, true, false);
       }
     }, 45);
   }
@@ -1115,6 +1367,7 @@
   function bindStagePointers(wrapEl, overlayEl, baseEl, getRect, getOrig, isFullscreen) {
     let draggingPan = null;
     let drawing = null;
+    let cachedBox = null;
     let lastLaserTs = 0;
 
     wrapEl.addEventListener('wheel', (e) => {
@@ -1135,21 +1388,21 @@
       const d = getActiveDisplay();
       const rect = getRect();
       if (!d.deckId || !rect) return;
+      cachedBox = wrapEl.getBoundingClientRect();
 
       if (state.tool === 'pen' && !isFullscreen) {
-        const box = wrapEl.getBoundingClientRect();
-        const x = clamp((e.clientX - box.left - rect.left) / rect.drawW, 0, 1);
-        const y = clamp((e.clientY - box.top - rect.top) / rect.drawH, 0, 1);
+        const x = clamp((e.clientX - cachedBox.left - rect.left) / rect.drawW, 0, 1);
+        const y = clamp((e.clientY - cachedBox.top - rect.top) / rect.drawH, 0, 1);
         const key = strokeKey(d);
         if (!state.strokes[key]) state.strokes[key] = [];
         drawing = { color: '#ef4444', width: 0.004, points: [{ x, y }] };
         state.strokes[key].push(drawing);
         wrapEl.setPointerCapture?.(e.pointerId);
-        drawOverlayLayer(overlayEl, wrapEl, rect, d);
+        scheduleActiveOverlayDraw();
         return;
       }
 
-      if (d.zoom > 1.001) {
+      if (d.zoom > 1.001 && state.tool === 'none') {
         draggingPan = { x: e.clientX, y: e.clientY, panX: d.panX, panY: d.panY, fitW: rect.fitW, fitH: rect.fitH };
         wrapEl.classList.add('panning');
         wrapEl.setPointerCapture?.(e.pointerId);
@@ -1160,13 +1413,13 @@
       const d = getActiveDisplay();
       const rect = getRect();
       if (!d.deckId || !rect) return;
-      const box = wrapEl.getBoundingClientRect();
 
       if (drawing) {
+        const box = cachedBox || wrapEl.getBoundingClientRect();
         const x = clamp((e.clientX - box.left - rect.left) / rect.drawW, 0, 1);
         const y = clamp((e.clientY - box.top - rect.top) / rect.drawH, 0, 1);
         drawing.points.push({ x, y });
-        drawOverlayLayer(overlayEl, wrapEl, rect, d);
+        scheduleActiveOverlayDraw();
         return;
       }
 
@@ -1178,20 +1431,29 @@
         const newY = clamp(draggingPan.panY + dy / Math.max(1, draggingPan.fitH), -maxPan, maxPan);
         const vdx = (newX - draggingPan.panX) * draggingPan.fitW;
         const vdy = (newY - draggingPan.panY) * draggingPan.fitH;
-        baseEl.style.transform = `translate(${vdx}px, ${vdy}px)`;
-        overlayEl.style.transform = `translate(${vdx}px, ${vdy}px)`;
+        baseEl.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
+        overlayEl.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
         d.panX = newX;
         d.panY = newY;
         return;
       }
 
       if (state.tool === 'laser') {
+        const box = wrapEl.getBoundingClientRect();
         const x = clamp((e.clientX - box.left - rect.left) / rect.drawW, 0, 1);
         const y = clamp((e.clientY - box.top - rect.top) / rect.drawH, 0, 1);
-        state.laser[d.id] = { active: true, x, y };
-        drawOverlayLayer(overlayEl, wrapEl, rect, d);
-        const now = Date.now();
-        if (now - lastLaserTs > 30) {
+        const laserObj = {
+          active: true,
+          x,
+          y,
+          style: state.desktopLaserStyle,
+          color: state.desktopLaserColor
+        };
+        state.laser[d.id] = laserObj;
+        recordLaserPoint(d.id, laserObj);
+        scheduleActiveOverlayDraw();
+        const now = performance.now();
+        if (now - lastLaserTs > 28) {
           lastLaserTs = now;
           syncLaserToProjector(d.id);
         }
@@ -1200,6 +1462,7 @@
 
     function finishPointer() {
       const d = getActiveDisplay();
+      cachedBox = null;
       if (drawing) {
         drawing = null;
         syncProjector(d);
@@ -1207,7 +1470,7 @@
       if (draggingPan) {
         draggingPan = null;
         wrapEl.classList.remove('panning');
-        onDisplayChanged(d);
+        onDisplayChanged(d, true, false);
       }
     }
     wrapEl.addEventListener('pointerup', finishPointer);
@@ -1216,7 +1479,7 @@
       if (state.tool === 'laser') {
         const d = getActiveDisplay();
         state.laser[d.id] = null;
-        drawOverlayLayer(overlayEl, wrapEl, getRect(), d);
+        scheduleActiveOverlayDraw();
         syncLaserToProjector(d.id);
       }
     });
@@ -1285,6 +1548,22 @@
     }
   }
 
+  function putRemotePreviewCache(key, dataUrl) {
+    remotePreviewCache.set(key, { dataUrl, ts: Date.now() });
+    while (remotePreviewCache.size > MAX_REMOTE_PREVIEW_CACHE) {
+      let oldestKey = null;
+      let oldestTs = Infinity;
+      for (const [k, v] of remotePreviewCache.entries()) {
+        if (v.ts < oldestTs) {
+          oldestTs = v.ts;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      remotePreviewCache.delete(oldestKey);
+    }
+  }
+
   async function ensureHostPeer() {
     if (state.peerHost && !state.peerHost.destroyed) return;
     dom.peerStatusText.textContent = 'กำลังเชื่อมต่อ PeerJS...';
@@ -1302,11 +1581,20 @@
         conn.on('open', () => {
           dom.peerStatusText.textContent = `มือถือเชื่อมต่อแล้ว (${state.remoteConns.size})`;
           sendHostMeta(conn);
-          sendRemotePreview(state.remoteTarget, conn);
+          // Push all displays so the phone immediately renders its dual-screen scrollable preview
+          state.displays.forEach((d) => sendRemotePreview(d.id, conn));
         });
         conn.on('data', (data) => handleRemoteCmd(data));
         conn.on('close', () => {
           state.remoteConns.delete(conn);
+          // Prevent stuck laser when a phone disconnects mid-point
+          state.displays.forEach((d) => {
+            if (state.laser[d.id]) {
+              state.laser[d.id] = null;
+              syncLaserToProjector(d.id);
+            }
+          });
+          scheduleActiveOverlayDraw();
           dom.peerStatusText.textContent = state.remoteConns.size
             ? `มือถือเชื่อมต่อแล้ว (${state.remoteConns.size})`
             : 'พร้อมรับการเชื่อมต่อจากมือถือ';
@@ -1327,44 +1615,95 @@
       displays: state.displays.map((d) => d.id),
       activeTarget: state.remoteTarget
     };
-    if (conn) conn.send(payload);
-    else state.remoteConns.forEach((c) => { if (c.open) c.send(payload); });
+    if (conn) {
+      if (conn.open) conn.send(payload);
+    } else {
+      state.remoteConns.forEach((c) => { if (c.open) c.send(payload); });
+    }
+  }
+
+  function buildRemoteStatePayload(d) {
+    const deck = getDeckById(d.deckId);
+    return {
+      type: 'STATE',
+      displayId: d.id,
+      page: deck ? d.page : 0,
+      total: deck ? deck.pageCount : 0,
+      zoom: d.zoom,
+      panX: d.panX,
+      panY: d.panY,
+      locked: d.locked,
+      black: d.black,
+      note: deck ? (state.notes[strokeKey(d)] || '') : ''
+    };
+  }
+
+  function sendRemoteState(displayId, targetConn) {
+    if (!state.remoteConns.size && !targetConn) return;
+    const d = getDisplayById(displayId);
+    if (!d) return;
+    const msg = buildRemoteStatePayload(d);
+    if (targetConn) {
+      if (targetConn.open) targetConn.send(msg);
+    } else {
+      state.remoteConns.forEach((c) => { if (c.open) c.send(msg); });
+    }
   }
 
   function scheduleRemotePreview(displayId) {
     if (!state.remoteConns.size) return;
-    clearTimeout(previewTimer);
-    previewTimer = setTimeout(() => sendRemotePreview(displayId), 60);
+    const prev = previewTimers.get(displayId);
+    if (prev) clearTimeout(prev);
+    previewTimers.set(displayId, setTimeout(() => {
+      previewTimers.delete(displayId);
+      sendRemotePreview(displayId);
+    }, 45));
   }
 
   async function sendRemotePreview(displayId, targetConn) {
     if (!state.remoteConns.size && !targetConn) return;
     const d = getDisplayById(displayId) || getActiveDisplay();
+    if (!d) return;
     const deck = getDeckById(d.deckId);
     const note = deck ? (state.notes[strokeKey(d)] || '') : '';
+    const gen = (previewGen.get(d.id) || 0) + 1;
+    previewGen.set(d.id, gen);
+
     let dataUrl = null;
     if (deck) {
-      const doc = pdfDocs.get(deck.id);
-      if (doc) {
-        try {
-          const page = await doc.getPage(d.page);
-          const vp0 = page.getViewport({ scale: 1 });
-          const maxDim = 1080;
-          const scale = Math.min(maxDim / vp0.width, maxDim / vp0.height);
-          const vp = page.getViewport({ scale });
-          const c = document.createElement('canvas');
-          c.width = Math.round(vp.width);
-          c.height = Math.round(vp.height);
-          const ctx = c.getContext('2d', { alpha: false });
-          ctx.fillStyle = '#fff';
-          ctx.fillRect(0, 0, c.width, c.height);
-          await page.render({ canvasContext: ctx, viewport: vp }).promise;
-          dataUrl = c.toDataURL('image/jpeg', 0.86);
-          c.width = 0;
-          c.height = 0;
-        } catch (_) {}
+      const cacheKey = `${deck.id}:${d.page}`;
+      const cached = remotePreviewCache.get(cacheKey);
+      if (cached) {
+        cached.ts = Date.now();
+        dataUrl = cached.dataUrl;
+      } else {
+        const doc = pdfDocs.get(deck.id);
+        if (doc) {
+          try {
+            const page = await doc.getPage(d.page);
+            if (!targetConn && previewGen.get(d.id) !== gen) return;
+            const vp0 = page.getViewport({ scale: 1 });
+            const maxDim = 800;
+            const scale = Math.min(maxDim / vp0.width, maxDim / vp0.height);
+            const vp = page.getViewport({ scale });
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(vp.width));
+            c.height = Math.max(1, Math.round(vp.height));
+            const ctx = c.getContext('2d', { alpha: false });
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, c.width, c.height);
+            await page.render({ canvasContext: ctx, viewport: vp }).promise;
+            dataUrl = c.toDataURL('image/jpeg', 0.78);
+            c.width = 0;
+            c.height = 0;
+            putRemotePreviewCache(cacheKey, dataUrl);
+          } catch (_) {}
+        }
       }
     }
+
+    if (!targetConn && previewGen.get(d.id) !== gen) return;
+
     const msg = {
       type: 'PREVIEW',
       displayId: d.id,
@@ -1392,8 +1731,17 @@
       : [getDisplayById(cmd.target || state.remoteTarget)].filter(Boolean);
 
     if (cmd.type === 'SELECT_TARGET') {
-      state.remoteTarget = cmd.target === 'ALL' ? state.activeDisplayId : (cmd.target || state.activeDisplayId);
-      sendRemotePreview(state.remoteTarget);
+      state.remoteTarget = cmd.target === 'ALL' ? 'ALL' : (cmd.target || state.activeDisplayId);
+      if (cmd.target === 'ALL') {
+        state.displays.forEach((d) => sendRemoteState(d.id));
+      } else {
+        sendRemoteState(state.remoteTarget);
+      }
+      return;
+    }
+
+    if (cmd.type === 'REQUEST_ALL_PREVIEWS') {
+      state.displays.forEach((d) => sendRemotePreview(d.id));
       return;
     }
 
@@ -1404,256 +1752,621 @@
           break;
         case 'LOCK':
           d.locked = !d.locked;
-          onDisplayChanged(d, false);
+          onDisplayChanged(d, false, false);
           break;
         case 'BLACK':
           d.black = !d.black;
           if (d.black) d.white = false;
-          onDisplayChanged(d, false);
+          onDisplayChanged(d, false, false);
           break;
-        case 'ZOOM':
-          d.zoom = clamp(cmd.zoom || 1, 1, 4);
-          d.panX = cmd.panX || 0;
-          d.panY = cmd.panY || 0;
-          onDisplayChanged(d);
+        case 'ZOOM': {
+          const z = Math.abs((cmd.zoom || 1) - 1) < 0.02 ? 1 : clamp(cmd.zoom || 1, 1, 4);
+          const maxPan = Math.max(0, (z - 1) / 2);
+          d.zoom = z;
+          d.panX = z === 1 ? 0 : clamp(cmd.panX || 0, -maxPan, maxPan);
+          d.panY = z === 1 ? 0 : clamp(cmd.panY || 0, -maxPan, maxPan);
+          onDisplayChanged(d, true, false);
           break;
-        case 'PAN':
-          d.panX = clamp(cmd.panX || 0, -Math.max(0, (d.zoom - 1) / 2), Math.max(0, (d.zoom - 1) / 2));
-          d.panY = clamp(cmd.panY || 0, -Math.max(0, (d.zoom - 1) / 2), Math.max(0, (d.zoom - 1) / 2));
-          onDisplayChanged(d);
+        }
+        case 'PAN': {
+          if (d.zoom <= 1.005) break;
+          const maxPan = Math.max(0, (d.zoom - 1) / 2);
+          d.panX = clamp(cmd.panX || 0, -maxPan, maxPan);
+          d.panY = clamp(cmd.panY || 0, -maxPan, maxPan);
+          onDisplayChanged(d, true, false);
           break;
-        case 'LASER':
-          state.laser[d.id] = cmd.active ? { active: true, x: cmd.x, y: cmd.y } : null;
+        }
+        case 'LASER': {
+          const laserObj = cmd.active
+            ? {
+              active: true,
+              x: clamp(cmd.x || 0.5, 0, 1),
+              y: clamp(cmd.y || 0.5, 0, 1),
+              style: cmd.style || 'dot',
+              color: cmd.color || '#ef4444'
+            }
+            : null;
+          state.laser[d.id] = laserObj;
+          recordLaserPoint(d.id, laserObj);
           syncLaserToProjector(d.id);
           if (d.id === state.activeDisplayId) {
-            drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d);
-            if (!dom.fsModal.classList.contains('hidden')) {
-              drawOverlayLayer(dom.fsOverlayCanvas, dom.fsWrap, fsRect, d);
-            }
+            scheduleActiveOverlayDraw();
           }
           break;
+        }
       }
     });
   }
 
   // ================= MOBILE / IPAD REMOTE CLIENT =================
-  function ensureRemoteStyle() {
-    if (document.getElementById(REMOTE_STYLE_ID)) return;
-    const style = document.createElement('style');
-    style.id = REMOTE_STYLE_ID;
-    style.textContent = `
-      html.mode-remote-html,
-      body.mode-remote {
-        margin: 0 !important;
-        padding: 0 !important;
-        width: 100% !important;
-        overflow: hidden !important;
-        overscroll-behavior: none !important;
-      }
-      body.mode-remote #remoteApp:not(.hidden) {
-        box-sizing: border-box !important;
-        width: 100% !important;
-        overflow-x: hidden !important;
-        overflow-y: auto !important;
-        -webkit-overflow-scrolling: touch;
-        padding-top: env(safe-area-inset-top, 0px) !important;
-        padding-bottom: env(safe-area-inset-bottom, 0px) !important;
-      }
-      body.mode-remote #rmPreviewWrap {
-        position: relative !important;
-        box-sizing: border-box !important;
-        width: 100% !important;
-        aspect-ratio: auto !important;
-        overflow: hidden !important;
-        display: flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-        touch-action: none !important;
-      }
-      body.mode-remote #rmPreviewImg:not(.hidden) {
-        position: absolute !important;
-        top: 0 !important;
-        right: 0 !important;
-        bottom: 0 !important;
-        left: 0 !important;
-        z-index: 1 !important;
-        display: block !important;
-        width: 100% !important;
-        height: 100% !important;
-        max-width: 100% !important;
-        max-height: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        object-fit: contain !important;
-        object-position: center center !important;
-        transform-origin: center center !important;
-        -webkit-backface-visibility: hidden !important;
-        backface-visibility: hidden !important;
-      }
-      body.mode-remote #rmBadge,
-      body.mode-remote #rmPanHint {
-        z-index: 2 !important;
-      }
-      body.mode-remote #rmPadPanel:not(.hidden) {
-        flex-shrink: 0 !important;
-        overflow: hidden !important;
-      }
-      body.mode-remote #rmTouchpad {
-        position: relative !important;
-        touch-action: none !important;
-      }
-      body.mode-remote #rmPadImg:not(.hidden) {
-        position: absolute !important;
-        top: 0 !important;
-        right: 0 !important;
-        bottom: 0 !important;
-        left: 0 !important;
-        z-index: 1 !important;
-        display: block !important;
-        width: 100% !important;
-        height: 100% !important;
-        max-width: 100% !important;
-        max-height: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        object-fit: contain !important;
-        object-position: center center !important;
-        transform-origin: center center !important;
-        pointer-events: none !important;
-        -webkit-backface-visibility: hidden !important;
-        backface-visibility: hidden !important;
-      }
-      body.mode-remote #rmLaserDot,
-      body.mode-remote #rmPreviewLaserDot {
-        z-index: 3 !important;
-      }
-      body.mode-remote #rmNotePanel:not(.hidden) {
-        flex-shrink: 0 !important;
-        overflow-y: auto !important;
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
-  function restoreRemoteAncestors() {
-    for (const entry of remoteModifiedAncestors) {
-      entry.el.style.minHeight = entry.minHeight;
-      entry.el.style.minWidth = entry.minWidth;
-      entry.el.style.boxSizing = entry.boxSizing;
-      entry.el.style.flex = entry.flex;
-      entry.el.style.overflow = entry.overflow;
+  function ensureRemoteScreenState(id) {
+    const rc = state.remoteClient;
+    if (!rc.screens[id]) {
+      rc.screens[id] = {
+        id,
+        dataUrl: null,
+        page: 0,
+        total: 0,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        locked: false,
+        black: false,
+        note: '',
+        interacting: false,
+        laser: null,
+        trail: [],
+        laserRafId: 0
+      };
     }
-    remoteModifiedAncestors = [];
+    return rc.screens[id];
   }
 
-  function applyRemoteLayoutFix() {
-    if (!remoteFixActive || !dom.remoteApp || !dom.rmPreviewWrap) return;
-    ensureRemoteStyle();
-    document.documentElement.classList.add('mode-remote-html');
+  function getRemoteNoteDisplayId() {
+    const rc = state.remoteClient;
+    if (state.remoteTarget && state.remoteTarget !== 'ALL' && rc.displays.includes(state.remoteTarget)) {
+      return state.remoteTarget;
+    }
+    if (rc.activeCardTarget && rc.displays.includes(rc.activeCardTarget)) {
+      return rc.activeCardTarget;
+    }
+    return rc.displays[0] || 'A';
+  }
 
-    const vv = window.visualViewport;
-    const vh = Math.max(320, Math.round((vv ? vv.height : window.innerHeight) || 700));
-    document.documentElement.style.height = `${vh}px`;
-    document.body.style.height = `${vh}px`;
-    dom.remoteApp.style.height = `${vh}px`;
-    dom.remoteApp.style.maxHeight = `${vh}px`;
+  function sendRemote(msg, explicitTarget) {
+    const c = state.remoteClient.conn;
+    if (c && c.open) {
+      c.send({ ...msg, target: explicitTarget || state.remoteTarget });
+    }
+  }
 
-    // Ensure intermediate wrappers between #rmPreviewWrap and #remoteApp shrink cleanly on iPadOS
-    let anc = dom.rmPreviewWrap.parentElement;
-    while (anc && anc !== dom.remoteApp) {
-      if (!remoteModifiedAncestors.some((x) => x.el === anc)) {
-        remoteModifiedAncestors.push({
-          el: anc,
-          minHeight: anc.style.minHeight,
-          minWidth: anc.style.minWidth,
-          boxSizing: anc.style.boxSizing,
-          flex: anc.style.flex,
-          overflow: anc.style.overflow
-        });
+  function clearAllRemoteLasers() {
+    const rc = state.remoteClient;
+    rc.displays.forEach((id) => {
+      const scr = rc.screens[id];
+      if (scr && scr.laser) {
+        scr.laser = null;
+        const refs = remoteCardEls.get(id);
+        refs?.viewport.classList.remove('is-pointing');
+        scheduleCardLaserDraw(id);
+        sendRemote({ type: 'LASER', active: false }, id);
       }
-      const st = getComputedStyle(anc);
-      anc.style.minHeight = '0';
-      anc.style.boxSizing = 'border-box';
-      if (st.display.includes('flex')) {
-        if (st.flexDirection.startsWith('column')) {
-          anc.style.flex = '1 1 0%';
-          anc.style.overflow = 'hidden';
+    });
+  }
+
+  function updateRemoteModeUi() {
+    const rc = state.remoteClient;
+    const isLaser = rc.mode === 'laser';
+    const isNote = rc.mode === 'note';
+
+    dom.remoteApp.classList.toggle('mode-laser', isLaser);
+    dom.remoteApp.classList.toggle('mode-control', rc.mode === 'control');
+
+    dom.rmModeControl.classList.toggle('active', rc.mode === 'control');
+    dom.rmModeControl.setAttribute('aria-selected', String(rc.mode === 'control'));
+
+    dom.rmModeLaser.classList.toggle('active', isLaser);
+    dom.rmModeLaser.classList.toggle('laser-active', isLaser);
+    dom.rmModeLaser.setAttribute('aria-selected', String(isLaser));
+
+    dom.rmModeNote.classList.toggle('active', isNote);
+    dom.rmModeNote.setAttribute('aria-selected', String(isNote));
+
+    dom.rmLaserBar.classList.toggle('hidden', !isLaser);
+    dom.rmPreviewScroll.classList.toggle('hidden', isNote);
+    dom.rmNotePanel.classList.toggle('hidden', !isNote);
+
+    if (!isLaser) clearAllRemoteLasers();
+
+    // Update hint text on all cards
+    remoteCardEls.forEach((refs, id) => {
+      const scr = ensureRemoteScreenState(id);
+      updateCardHint(refs, scr);
+    });
+    updateRemoteNoteView();
+  }
+
+  function updateRemoteLayoutUi() {
+    const rc = state.remoteClient;
+    const isDual = rc.layout === 'dual';
+    dom.rmLayoutToggle.textContent = isDual ? '2 จอ' : '1 จอ';
+    dom.rmLayoutToggle.classList.toggle('is-active', isDual);
+    dom.rmScreenStack.classList.toggle('single-view', !isDual);
+    updateRemoteCardHighlights();
+    // Re-apply transforms after layout switch settles
+    requestAnimationFrame(() => {
+      rc.displays.forEach((id) => applyCardPreviewTransform(id));
+    });
+  }
+
+  function updateRemoteNoteView() {
+    const rc = state.remoteClient;
+    const noteId = getRemoteNoteDisplayId();
+    const scr = ensureRemoteScreenState(noteId);
+    dom.rmNoteScreenLabel.textContent = `โน้ตผู้บรรยาย — จอ ${noteId}${scr.total > 0 ? ` (หน้า ${scr.page}/${scr.total})` : ''}`;
+    dom.rmNoteText.textContent = scr.note || 'ไม่มีโน้ตสำหรับหน้านี้';
+    const anyNote = rc.displays.some((id) => !!(rc.screens[id]?.note || '').trim());
+    dom.rmNoteDot.classList.toggle('hidden', !anyNote);
+  }
+
+  function updateRemoteBottomButtons() {
+    const targetId = getRemoteNoteDisplayId();
+    const scr = ensureRemoteScreenState(targetId);
+    dom.rmLock.classList.toggle('is-active', !!scr.locked);
+    dom.rmBlack.classList.toggle('is-active', !!scr.black);
+  }
+
+  function updateRemoteCardHighlights() {
+    const singleId = getRemoteNoteDisplayId();
+    remoteCardEls.forEach((refs, id) => {
+      const isActive = state.remoteTarget === 'ALL' || state.remoteTarget === id;
+      refs.card.classList.toggle('active', isActive);
+      refs.card.classList.toggle('is-single-target', id === singleId);
+    });
+    updateRemoteBottomButtons();
+    updateRemoteNoteView();
+  }
+
+  function updateCardHint(refs, scr) {
+    const rc = state.remoteClient;
+    if (!scr.dataUrl) {
+      refs.hint.classList.add('hidden');
+      return;
+    }
+    if (rc.mode === 'laser') {
+      refs.hint.textContent = 'แตะหรือลากบนสไลด์เพื่อชี้เลเซอร์';
+      refs.hint.classList.remove('hidden');
+    } else if (scr.zoom > 1.01) {
+      refs.hint.textContent = 'ลากเพื่อเลื่อนภาพ · ถ่าง 2 นิ้วซูม';
+      refs.hint.classList.remove('hidden');
+    } else {
+      refs.hint.classList.add('hidden');
+    }
+  }
+
+  function applyCardPreviewTransform(id) {
+    const refs = remoteCardEls.get(id);
+    const scr = ensureRemoteScreenState(id);
+    if (!refs) return;
+    const isZoomed = Number.isFinite(scr.zoom) && scr.zoom > 1.005;
+    refs.viewport.classList.toggle('is-zoomed', isZoomed);
+    refs.zoomReset.textContent = `${Math.round((isZoomed ? scr.zoom : 1) * 100)}%`;
+
+    if (!isZoomed) {
+      scr.zoom = 1;
+      scr.panX = 0;
+      scr.panY = 0;
+      refs.img.style.transform = '';
+      updateCardHint(refs, scr);
+      return;
+    }
+
+    const box = refs.viewport.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const natW = refs.img.naturalWidth || 16;
+    const natH = refs.img.naturalHeight || 9;
+    const fitScale = Math.min(box.width / natW, box.height / natH);
+    const fitW = natW * fitScale;
+    const fitH = natH * fitScale;
+    const maxPan = Math.max(0, (scr.zoom - 1) / 2);
+    scr.panX = clamp(scr.panX || 0, -maxPan, maxPan);
+    scr.panY = clamp(scr.panY || 0, -maxPan, maxPan);
+    const tx = scr.panX * fitW;
+    const ty = scr.panY * fitH;
+    refs.img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scr.zoom})`;
+    updateCardHint(refs, scr);
+  }
+
+  function scheduleCardLaserDraw(id) {
+    const scr = ensureRemoteScreenState(id);
+    if (scr.laserRafId) return;
+    scr.laserRafId = requestAnimationFrame(() => {
+      scr.laserRafId = 0;
+      const refs = remoteCardEls.get(id);
+      if (!refs) return;
+      const w = Math.max(1, refs.viewport.clientWidth);
+      const h = Math.max(1, refs.viewport.clientHeight);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const cw = Math.round(w * dpr);
+      const ch = Math.round(h * dpr);
+      if (refs.laserCanvas.width !== cw || refs.laserCanvas.height !== ch) {
+        refs.laserCanvas.width = cw;
+        refs.laserCanvas.height = ch;
+      }
+      const ctx = refs.laserCanvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cw, ch);
+
+      const hasImg = !refs.img.classList.contains('hidden') && refs.img.naturalWidth > 0;
+      const rect = hasImg
+        ? computeRect(w, h, refs.img.naturalWidth, refs.img.naturalHeight, scr.zoom || 1, scr.panX || 0, scr.panY || 0)
+        : { left: 0, top: 0, drawW: w, drawH: h };
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const needMore = drawLaserEffect(ctx, rect, scr.laser, scr.trail);
+      if (needMore) scheduleCardLaserDraw(id);
+    });
+  }
+
+  function updateRemoteCardView(id, dataUrlChanged = false) {
+    const refs = remoteCardEls.get(id);
+    const scr = ensureRemoteScreenState(id);
+    if (!refs) return;
+
+    refs.pageInfo.textContent = scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0';
+    refs.lockFlag.classList.toggle('hidden', !scr.locked);
+    refs.blackFlag.classList.toggle('hidden', !scr.black);
+
+    if (dataUrlChanged) {
+      if (scr.dataUrl) {
+        refs.img.onload = () => applyCardPreviewTransform(id);
+        refs.img.classList.remove('hidden');
+        refs.empty.classList.add('hidden');
+        refs.img.src = scr.dataUrl;
+        if (refs.img.complete && refs.img.naturalWidth > 0) {
+          applyCardPreviewTransform(id);
+        }
+      } else {
+        refs.img.classList.add('hidden');
+        refs.img.removeAttribute('src');
+        refs.empty.classList.remove('hidden');
+      }
+    } else {
+      applyCardPreviewTransform(id);
+    }
+
+    updateCardHint(refs, scr);
+    updateRemoteBottomButtons();
+    updateRemoteNoteView();
+  }
+
+  function createRemoteScreenCard(id) {
+    const card = document.createElement('section');
+    card.className = 'rm-screen-card';
+    card.dataset.displayId = id;
+    card.innerHTML = `
+      <div class="rm-card-head">
+        <div class="rm-card-head-left">
+          <span class="rm-card-pill">จอ ${escapeHtml(id)}</span>
+          <span class="rm-card-page">0 / 0</span>
+          <div class="rm-card-flags">
+            <span class="rm-flag rm-flag-lock hidden">ปักหมุด</span>
+            <span class="rm-flag rm-flag-black hidden">จอดำ</span>
+          </div>
+        </div>
+        <div class="rm-card-zoom">
+          <button class="rm-mini-btn rm-c-zout" type="button" aria-label="ซูมออก">−</button>
+          <button class="rm-mini-btn rm-c-zreset" type="button" aria-label="รีเซ็ตซูม">100%</button>
+          <button class="rm-mini-btn rm-c-zin" type="button" aria-label="ซูมเข้า">+</button>
+        </div>
+      </div>
+      <div class="rm-card-viewport">
+        <img class="rm-card-img hidden" alt="พรีวิวจอ ${escapeHtml(id)}" draggable="false" />
+        <div class="rm-card-empty">รอภาพสไลด์จอ ${escapeHtml(id)}...</div>
+        <canvas class="rm-card-laser-canvas"></canvas>
+        <div class="rm-card-hint hidden"></div>
+      </div>
+    `;
+
+    const refs = {
+      card,
+      head: card.querySelector('.rm-card-head'),
+      pageInfo: card.querySelector('.rm-card-page'),
+      lockFlag: card.querySelector('.rm-flag-lock'),
+      blackFlag: card.querySelector('.rm-flag-black'),
+      zoomOut: card.querySelector('.rm-c-zout'),
+      zoomReset: card.querySelector('.rm-c-zreset'),
+      zoomIn: card.querySelector('.rm-c-zin'),
+      viewport: card.querySelector('.rm-card-viewport'),
+      img: card.querySelector('.rm-card-img'),
+      empty: card.querySelector('.rm-card-empty'),
+      laserCanvas: card.querySelector('.rm-card-laser-canvas'),
+      hint: card.querySelector('.rm-card-hint')
+    };
+
+    const buzz = () => navigator.vibrate?.(10);
+
+    const selectThisCard = () => {
+      state.remoteClient.activeCardTarget = id;
+      if (state.remoteTarget !== 'ALL' && state.remoteTarget !== id) {
+        state.remoteTarget = id;
+        renderRemoteTargets();
+        sendRemote({ type: 'SELECT_TARGET', target: id }, id);
+      }
+      updateRemoteCardHighlights();
+    };
+
+    const sendCardZoom = (newZ) => {
+      const scr = ensureRemoteScreenState(id);
+      scr.zoom = Math.abs(newZ - 1) < 0.02 ? 1 : clamp(newZ, 1, 4);
+      if (scr.zoom <= 1.005) { scr.panX = 0; scr.panY = 0; }
+      const maxPan = Math.max(0, (scr.zoom - 1) / 2);
+      scr.panX = clamp(scr.panX, -maxPan, maxPan);
+      scr.panY = clamp(scr.panY, -maxPan, maxPan);
+      applyCardPreviewTransform(id);
+      sendRemote({ type: 'ZOOM', zoom: scr.zoom, panX: scr.panX, panY: scr.panY }, id);
+    };
+
+    refs.head.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      selectThisCard();
+    });
+    refs.zoomOut.addEventListener('click', (e) => { e.stopPropagation(); selectThisCard(); sendCardZoom(ensureRemoteScreenState(id).zoom - 0.25); });
+    refs.zoomReset.addEventListener('click', (e) => { e.stopPropagation(); selectThisCard(); sendCardZoom(1); });
+    refs.zoomIn.addEventListener('click', (e) => { e.stopPropagation(); selectThisCard(); sendCardZoom(ensureRemoteScreenState(id).zoom + 0.25); });
+
+    // ---- LASER MODE POINTER EVENTS (Direct on Slide Preview!) ----
+    let laserActivePointer = null;
+    let laserCachedBox = null;
+    let lastLaserSendTs = 0;
+
+    const handleLaserPointer = (e) => {
+      const rc = state.remoteClient;
+      const scr = ensureRemoteScreenState(id);
+      const box = laserCachedBox || refs.viewport.getBoundingClientRect();
+      if (!box.width || !box.height) return;
+
+      const hasImg = !refs.img.classList.contains('hidden') && refs.img.naturalWidth > 0;
+      let x;
+      let y;
+      if (hasImg) {
+        const rect = computeRect(box.width, box.height, refs.img.naturalWidth, refs.img.naturalHeight, scr.zoom || 1, scr.panX || 0, scr.panY || 0);
+        x = clamp((e.clientX - box.left - rect.left) / Math.max(1, rect.drawW), 0, 1);
+        y = clamp((e.clientY - box.top - rect.top) / Math.max(1, rect.drawH), 0, 1);
+      } else {
+        x = clamp((e.clientX - box.left) / box.width, 0, 1);
+        y = clamp((e.clientY - box.top) / box.height, 0, 1);
+      }
+
+      const laserObj = {
+        active: true,
+        x,
+        y,
+        style: rc.laserStyle,
+        color: rc.laserColor
+      };
+      scr.laser = laserObj;
+      if (rc.laserStyle === 'trail') {
+        scr.trail.push({ x, y, t: performance.now(), color: rc.laserColor });
+        if (scr.trail.length > 40) scr.trail.splice(0, scr.trail.length - 40);
+      } else if (scr.trail.length) {
+        scr.trail.length = 0;
+      }
+      refs.viewport.classList.add('is-pointing');
+      scheduleCardLaserDraw(id);
+
+      const now = performance.now();
+      if (now - lastLaserSendTs > 28) {
+        lastLaserSendTs = now;
+        sendRemote({ type: 'LASER', active: true, x, y, style: rc.laserStyle, color: rc.laserColor }, id);
+      }
+    };
+
+    const endLaserPointer = () => {
+      if (laserActivePointer === null) return;
+      laserActivePointer = null;
+      laserCachedBox = null;
+      const scr = ensureRemoteScreenState(id);
+      scr.laser = null;
+      refs.viewport.classList.remove('is-pointing');
+      scheduleCardLaserDraw(id);
+      sendRemote({ type: 'LASER', active: false }, id);
+    };
+
+    refs.viewport.addEventListener('pointerdown', (e) => {
+      if (state.remoteClient.mode !== 'laser') return;
+      e.preventDefault();
+      selectThisCard();
+      laserActivePointer = e.pointerId;
+      laserCachedBox = refs.viewport.getBoundingClientRect();
+      refs.viewport.setPointerCapture?.(e.pointerId);
+      handleLaserPointer(e);
+    });
+    refs.viewport.addEventListener('pointermove', (e) => {
+      if (state.remoteClient.mode !== 'laser' || laserActivePointer !== e.pointerId) return;
+      e.preventDefault();
+      handleLaserPointer(e);
+    });
+    refs.viewport.addEventListener('pointerup', (e) => {
+      if (laserActivePointer === e.pointerId) endLaserPointer();
+    });
+    refs.viewport.addEventListener('pointercancel', (e) => {
+      if (laserActivePointer === e.pointerId) endLaserPointer();
+    });
+
+    // ---- CONTROL MODE TOUCH EVENTS (Scroll Up/Down 2 Screens + Swipe Left/Right + Pinch + Pan + Double-Tap) ----
+    let panStart = null;
+    let swipeStart = null;
+    let pinchStart = null;
+    let lastTap = { ts: 0, x: 0, y: 0 };
+    let lastPanSendTs = 0;
+    let didMove = false;
+
+    refs.viewport.addEventListener('touchstart', (e) => {
+      if (state.remoteClient.mode !== 'control') return;
+      const scr = ensureRemoteScreenState(id);
+      didMove = false;
+
+      if (e.touches.length === 2) {
+        selectThisCard();
+        scr.interacting = true;
+        pinchStart = {
+          dist: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY),
+          zoom: scr.zoom
+        };
+        panStart = null;
+        swipeStart = null;
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        const now = Date.now();
+        const distTap = Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y);
+        if (now - lastTap.ts < 270 && distTap < 28) {
+          selectThisCard();
+          sendCardZoom(scr.zoom > 1.05 ? 1 : 2);
+          lastTap = { ts: 0, x: 0, y: 0 };
+          return;
+        }
+        lastTap = { ts: now, x: t.clientX, y: t.clientY };
+
+        if (scr.zoom > 1.01) {
+          selectThisCard();
+          scr.interacting = true;
+          const box = refs.viewport.getBoundingClientRect();
+          const natW = refs.img.naturalWidth || 16;
+          const natH = refs.img.naturalHeight || 9;
+          const fitScale = Math.min(box.width / natW, box.height / natH);
+          panStart = {
+            x: t.clientX,
+            y: t.clientY,
+            panX: scr.panX,
+            panY: scr.panY,
+            fitW: natW * fitScale,
+            fitH: natH * fitScale
+          };
+          swipeStart = null;
         } else {
-          anc.style.minWidth = '0';
+          swipeStart = { x: t.clientX, y: t.clientY };
+          panStart = null;
         }
       }
-      anc = anc.parentElement;
-    }
+    }, { passive: true });
 
-    const wrapParent = dom.rmPreviewWrap.parentElement;
-    const pStyle = wrapParent ? getComputedStyle(wrapParent) : null;
-    const isColFlex = !!(pStyle && pStyle.display.includes('flex') && pStyle.flexDirection.startsWith('column'));
-    const isGrid = !!(pStyle && pStyle.display.includes('grid'));
+    refs.viewport.addEventListener('touchmove', (e) => {
+      if (state.remoteClient.mode !== 'control') return;
+      const scr = ensureRemoteScreenState(id);
 
-    const previewMin = Math.max(120, Math.round(vh * 0.24));
-    const previewMax = Math.max(220, Math.round(vh * 0.56));
-    if (isColFlex) {
-      dom.rmPreviewWrap.style.flex = '1 1 0%';
-      dom.rmPreviewWrap.style.height = 'auto';
-      dom.rmPreviewWrap.style.minHeight = `${previewMin}px`;
-      dom.rmPreviewWrap.style.maxHeight = `${previewMax}px`;
-    } else if (isGrid) {
-      dom.rmPreviewWrap.style.height = '100%';
-      dom.rmPreviewWrap.style.minHeight = `${previewMin}px`;
-      dom.rmPreviewWrap.style.maxHeight = `${previewMax}px`;
-    } else {
-      dom.rmPreviewWrap.style.height = `${Math.round(vh * 0.42)}px`;
-      dom.rmPreviewWrap.style.minHeight = `${previewMin}px`;
-      dom.rmPreviewWrap.style.maxHeight = `${previewMax}px`;
-    }
+      if (e.touches.length === 2 && pinchStart) {
+        e.preventDefault();
+        didMove = true;
+        const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        scr.zoom = clamp(pinchStart.zoom * (dist / Math.max(1, pinchStart.dist)), 1, 4);
+        const maxPan = Math.max(0, (scr.zoom - 1) / 2);
+        scr.panX = clamp(scr.panX, -maxPan, maxPan);
+        scr.panY = clamp(scr.panY, -maxPan, maxPan);
+        applyCardPreviewTransform(id);
+        return;
+      }
 
-    if (dom.rmPadPanel) {
-      dom.rmPadPanel.style.maxHeight = `${Math.max(130, Math.round(vh * 0.38))}px`;
-    }
-    if (dom.rmTouchpad) {
-      dom.rmTouchpad.style.maxHeight = '100%';
-    }
-    if (dom.rmNotePanel) {
-      dom.rmNotePanel.style.maxHeight = `${Math.max(110, Math.round(vh * 0.26))}px`;
-    }
+      if (panStart && e.touches.length === 1) {
+        e.preventDefault();
+        didMove = true;
+        const t = e.touches[0];
+        const maxPan = Math.max(0, (scr.zoom - 1) / 2);
+        scr.panX = clamp(panStart.panX + (t.clientX - panStart.x) / Math.max(1, panStart.fitW), -maxPan, maxPan);
+        scr.panY = clamp(panStart.panY + (t.clientY - panStart.y) / Math.max(1, panStart.fitH), -maxPan, maxPan);
+        applyCardPreviewTransform(id);
+        const now = performance.now();
+        if (now - lastPanSendTs > 50) {
+          lastPanSendTs = now;
+          sendRemote({ type: 'PAN', panX: scr.panX, panY: scr.panY }, id);
+        }
+      } else if (swipeStart && e.touches.length === 1) {
+        const dx = Math.abs(e.touches[0].clientX - swipeStart.x);
+        const dy = Math.abs(e.touches[0].clientY - swipeStart.y);
+        if (dx > 12 || dy > 12) didMove = true;
+      }
+    }, { passive: false });
 
-    if (window.scrollY > 0 || document.documentElement.scrollTop > 0) {
-      window.scrollTo(0, 0);
-    }
-    requestAnimationFrame(applyRemotePreviewTransform);
+    refs.viewport.addEventListener('touchend', (e) => {
+      if (state.remoteClient.mode !== 'control') return;
+      const scr = ensureRemoteScreenState(id);
+
+      if (pinchStart && e.touches.length < 2) {
+        pinchStart = null;
+        scr.interacting = false;
+        sendCardZoom(scr.zoom);
+        return;
+      }
+
+      if (panStart && e.touches.length === 0) {
+        panStart = null;
+        scr.interacting = false;
+        sendRemote({ type: 'PAN', panX: scr.panX, panY: scr.panY }, id);
+        return;
+      }
+
+      if (swipeStart && e.changedTouches[0]) {
+        const dx = e.changedTouches[0].clientX - swipeStart.x;
+        const dy = e.changedTouches[0].clientY - swipeStart.y;
+        if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          selectThisCard();
+          buzz();
+          sendRemote({ type: 'STEP', delta: dx < 0 ? 1 : -1 }, id);
+        } else if (!didMove) {
+          selectThisCard();
+        }
+        swipeStart = null;
+      }
+    }, { passive: true });
+
+    // Desktop click fallback on viewport when testing in browser
+    refs.viewport.addEventListener('click', () => {
+      if (state.remoteClient.mode === 'control') selectThisCard();
+    });
+
+    return refs;
   }
 
-  function clearRemoteLayoutFix() {
-    remoteFixActive = false;
-    document.documentElement.classList.remove('mode-remote-html');
-    document.documentElement.style.height = '';
-    document.body.style.height = '';
-    const styleEl = document.getElementById(REMOTE_STYLE_ID);
-    if (styleEl) styleEl.remove();
-    restoreRemoteAncestors();
-    if (dom.remoteApp) {
-      dom.remoteApp.style.height = '';
-      dom.remoteApp.style.maxHeight = '';
+  function syncRemoteScreenCards() {
+    const rc = state.remoteClient;
+    const validIds = new Set(rc.displays);
+
+    // Remove stale cards
+    for (const [id, refs] of remoteCardEls.entries()) {
+      if (!validIds.has(id)) {
+        refs.card.remove();
+        remoteCardEls.delete(id);
+      }
     }
-    if (dom.rmPreviewWrap) {
-      dom.rmPreviewWrap.style.flex = '';
-      dom.rmPreviewWrap.style.height = '';
-      dom.rmPreviewWrap.style.minHeight = '';
-      dom.rmPreviewWrap.style.maxHeight = '';
-    }
-    if (dom.rmPadPanel) dom.rmPadPanel.style.maxHeight = '';
-    if (dom.rmTouchpad) dom.rmTouchpad.style.maxHeight = '';
-    if (dom.rmNotePanel) dom.rmNotePanel.style.maxHeight = '';
+
+    // Add missing cards in display order
+    rc.displays.forEach((id) => {
+      ensureRemoteScreenState(id);
+      let refs = remoteCardEls.get(id);
+      if (!refs) {
+        refs = createRemoteScreenCard(id);
+        remoteCardEls.set(id, refs);
+        dom.rmScreenStack.appendChild(refs.card);
+      }
+      updateRemoteCardView(id, false);
+    });
+
+    updateRemoteLayoutUi();
+    updateRemoteCardHighlights();
   }
 
   function enterRemoteMode(prefillCode) {
     dom.desktopApp.classList.add('hidden');
     dom.remoteApp.classList.remove('hidden');
+    document.documentElement.classList.add('mode-remote-html');
     document.body.classList.add('mode-remote');
-    remoteFixActive = true;
-    applyRemoteLayoutFix();
-    requestAnimationFrame(applyRemoteLayoutFix);
-    setTimeout(applyRemoteLayoutFix, 140);
+
+    syncRemoteScreenCards();
+    updateRemoteModeUi();
+    renderRemoteTargets();
 
     if (prefillCode) {
       dom.rmJoinInput.value = prefillCode.toUpperCase();
@@ -1661,7 +2374,6 @@
     } else {
       dom.rmJoinBox.classList.remove('hidden');
     }
-    renderRemoteTargets();
   }
 
   function renderRemoteTargets() {
@@ -1675,59 +2387,17 @@
       b.textContent = id === 'ALL' ? 'ทุกจอ' : `จอ ${id}`;
       b.addEventListener('click', () => {
         state.remoteTarget = id;
+        if (id !== 'ALL') rc.activeCardTarget = id;
         renderRemoteTargets();
-        sendRemote({ type: 'SELECT_TARGET', target: id });
+        updateRemoteCardHighlights();
+        sendRemote({ type: 'SELECT_TARGET', target: id }, id);
+        // Smooth scroll to the chosen screen card in dual view
+        if (id !== 'ALL' && rc.layout === 'dual' && rc.mode !== 'note') {
+          remoteCardEls.get(id)?.card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
       });
       dom.rmTargets.appendChild(b);
     });
-  }
-
-  function sendRemote(msg) {
-    const c = state.remoteClient.conn;
-    if (c && c.open) c.send({ ...msg, target: state.remoteTarget });
-  }
-
-  function applyRemotePreviewTransform() {
-    const rc = state.remoteClient;
-    const img = dom.rmPreviewImg;
-    if (!img || !dom.rmPreviewWrap) return;
-
-    const applyImgTransform = (wrapEl, imgEl) => {
-      if (!wrapEl || !imgEl) return;
-      if (!Number.isFinite(rc.zoom) || rc.zoom <= 1.005) {
-        imgEl.style.transform = '';
-        return;
-      }
-      const box = wrapEl.getBoundingClientRect();
-      if (!box.width || !box.height) return;
-      const natW = imgEl.naturalWidth || 16;
-      const natH = imgEl.naturalHeight || 9;
-      const fitScale = Math.min(box.width / natW, box.height / natH);
-      const fitW = natW * fitScale;
-      const fitH = natH * fitScale;
-      const tx = rc.panX * fitW;
-      const ty = rc.panY * fitH;
-      imgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${rc.zoom})`;
-    };
-
-    if (!Number.isFinite(rc.zoom) || rc.zoom <= 1.005) {
-      rc.zoom = 1;
-      rc.panX = 0;
-      rc.panY = 0;
-      img.style.transform = '';
-      if (dom.rmPadImg) dom.rmPadImg.style.transform = '';
-      dom.rmZoomReset.textContent = '100%';
-      dom.rmPanHint.classList.add('hidden');
-      return;
-    }
-
-    const maxPan = Math.max(0, (rc.zoom - 1) / 2);
-    rc.panX = clamp(rc.panX || 0, -maxPan, maxPan);
-    rc.panY = clamp(rc.panY || 0, -maxPan, maxPan);
-    applyImgTransform(dom.rmPreviewWrap, img);
-    applyImgTransform(dom.rmTouchpad, dom.rmPadImg);
-    dom.rmZoomReset.textContent = `${Math.round(rc.zoom * 100)}%`;
-    dom.rmPanHint.classList.toggle('hidden', rc.zoom <= 1.01);
   }
 
   async function connectRemoteClient(code) {
@@ -1736,9 +2406,11 @@
       dom.rmJoinError.textContent = 'กรุณากรอกรหัสห้องให้ครบ';
       return;
     }
+    state.remoteClient.lastRoom = room;
     dom.rmJoinError.textContent = '';
     dom.rmRoomStatus.textContent = 'กำลังเชื่อมต่อ...';
     dom.rmRoomStatus.classList.remove('ok');
+    dom.rmReconnectBtn.classList.add('hidden');
 
     try {
       const PeerLib = await waitForGlobal('Peer');
@@ -1753,80 +2425,63 @@
         state.remoteClient.conn = conn;
         conn.on('open', () => {
           dom.rmJoinBox.classList.add('hidden');
-          dom.rmRoomStatus.textContent = `เชื่อมต่อ ${room}`;
+          dom.rmRoomStatus.textContent = `เชื่อม ${room}`;
           dom.rmRoomStatus.classList.add('ok');
-          applyRemoteLayoutFix();
+          dom.rmReconnectBtn.classList.add('hidden');
         });
         conn.on('data', (msg) => {
+          if (!msg || !msg.type) return;
           if (msg.type === 'META') {
-            state.remoteClient.displays = msg.displays || ['A', 'B'];
+            state.remoteClient.displays = msg.displays && msg.displays.length ? msg.displays : ['A', 'B'];
             if (!state.remoteTarget || (!state.remoteClient.displays.includes(state.remoteTarget) && state.remoteTarget !== 'ALL')) {
               state.remoteTarget = state.remoteClient.displays[0] || 'A';
+              state.remoteClient.activeCardTarget = state.remoteTarget;
             }
             renderRemoteTargets();
-            applyRemoteLayoutFix();
-          } else if (msg.type === 'PREVIEW') {
-            const rc = state.remoteClient;
-            rc.page = msg.page || 0;
-            rc.total = msg.total || 0;
-            rc.zoom = Number.isFinite(msg.zoom)
-              ? (Math.abs(msg.zoom - 1) < 0.01 ? 1 : clamp(msg.zoom, 1, 4))
-              : 1;
-            const maxPan = Math.max(0, (rc.zoom - 1) / 2);
-            rc.panX = rc.zoom === 1 ? 0 : clamp(msg.panX || 0, -maxPan, maxPan);
-            rc.panY = rc.zoom === 1 ? 0 : clamp(msg.panY || 0, -maxPan, maxPan);
-            rc.locked = !!msg.locked;
-            rc.black = !!msg.black;
-
-            dom.rmPageInfo.textContent = rc.total > 0 ? `${rc.page} / ${rc.total}` : '0 / 0';
-            dom.rmBadge.classList.toggle('hidden', !rc.locked);
-            dom.rmLock.classList.toggle('is-active', rc.locked);
-            dom.rmBlack.classList.toggle('is-active', rc.black);
-            const note = msg.note || '';
-            dom.rmNoteText.textContent = note || 'ไม่มีโน้ตสำหรับหน้านี้';
-            dom.rmNoteDot.classList.toggle('hidden', !note.trim());
-
-            if (msg.dataUrl) {
-              dom.rmPreviewImg.onload = () => {
-                applyRemoteLayoutFix();
-                applyRemotePreviewTransform();
-              };
-              dom.rmPreviewImg.classList.remove('hidden');
-              dom.rmPreviewEmpty.classList.add('hidden');
-              dom.rmPreviewImg.src = msg.dataUrl;
-              if (dom.rmPreviewImg.complete && dom.rmPreviewImg.naturalWidth > 0) {
-                applyRemoteLayoutFix();
-                applyRemotePreviewTransform();
-              }
-              if (dom.rmPadImg) {
-                dom.rmPadImg.onload = () => applyRemotePreviewTransform();
-                dom.rmPadImg.classList.remove('hidden');
-                dom.rmPadImg.src = msg.dataUrl;
-                dom.rmTouchpad?.classList.add('has-preview');
-                if (dom.rmPadImg.complete && dom.rmPadImg.naturalWidth > 0) {
-                  applyRemotePreviewTransform();
-                }
-              }
-            } else {
-              dom.rmPreviewImg.classList.add('hidden');
-              dom.rmPreviewEmpty.classList.remove('hidden');
-              if (dom.rmPadImg) {
-                dom.rmPadImg.classList.add('hidden');
-                dom.rmPadImg.removeAttribute('src');
-                dom.rmTouchpad?.classList.remove('has-preview');
-              }
+            syncRemoteScreenCards();
+          } else if (msg.type === 'PREVIEW' || msg.type === 'STATE') {
+            const id = msg.displayId || state.remoteClient.displays[0] || 'A';
+            if (!state.remoteClient.displays.includes(id)) {
+              state.remoteClient.displays.push(id);
+              renderRemoteTargets();
+              syncRemoteScreenCards();
             }
+            const scr = ensureRemoteScreenState(id);
+            scr.page = msg.page || 0;
+            scr.total = msg.total || 0;
+            scr.locked = !!msg.locked;
+            scr.black = !!msg.black;
+            scr.note = msg.note || '';
+
+            // Avoid rubber-banding while user is actively pinching or panning this card
+            if (!scr.interacting) {
+              scr.zoom = Number.isFinite(msg.zoom)
+                ? (Math.abs(msg.zoom - 1) < 0.01 ? 1 : clamp(msg.zoom, 1, 4))
+                : 1;
+              const maxPan = Math.max(0, (scr.zoom - 1) / 2);
+              scr.panX = scr.zoom === 1 ? 0 : clamp(msg.panX || 0, -maxPan, maxPan);
+              scr.panY = scr.zoom === 1 ? 0 : clamp(msg.panY || 0, -maxPan, maxPan);
+            }
+
+            const hasNewImage = msg.type === 'PREVIEW';
+            if (hasNewImage) {
+              scr.dataUrl = msg.dataUrl || null;
+            }
+            updateRemoteCardView(id, hasNewImage);
           }
         });
         conn.on('close', () => {
           dom.rmRoomStatus.textContent = 'การเชื่อมต่อหลุด';
           dom.rmRoomStatus.classList.remove('ok');
+          dom.rmReconnectBtn.classList.remove('hidden');
         });
       });
 
       peer.on('error', () => {
         dom.rmJoinError.textContent = 'เชื่อมต่อห้องไม่ได้ — ตรวจสอบรหัสห้องและอินเทอร์เน็ต';
         dom.rmRoomStatus.textContent = 'เชื่อมต่อไม่สำเร็จ';
+        dom.rmRoomStatus.classList.remove('ok');
+        dom.rmReconnectBtn.classList.remove('hidden');
       });
     } catch (_) {
       dom.rmJoinError.textContent = 'โหลดระบบเชื่อมต่อไม่สำเร็จ';
@@ -1836,227 +2491,74 @@
   function bindRemoteControls() {
     const buzz = () => navigator.vibrate?.(12);
     dom.rmJoinBtn.addEventListener('click', () => connectRemoteClient(dom.rmJoinInput.value));
+    dom.rmJoinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') connectRemoteClient(dom.rmJoinInput.value);
+    });
+    dom.rmReconnectBtn.addEventListener('click', () => {
+      const code = state.remoteClient.lastRoom || dom.rmJoinInput.value;
+      if (code) connectRemoteClient(code);
+      else dom.rmJoinBox.classList.remove('hidden');
+    });
+
     dom.rmBackToHost.addEventListener('click', () => {
-      clearRemoteLayoutFix();
+      clearAllRemoteLasers();
+      document.documentElement.classList.remove('mode-remote-html');
+      document.body.classList.remove('mode-remote');
       dom.remoteApp.classList.add('hidden');
       dom.desktopApp.classList.remove('hidden');
-      document.body.classList.remove('mode-remote');
       renderMainStage();
     });
+
+    dom.rmLayoutToggle.addEventListener('click', () => {
+      state.remoteClient.layout = state.remoteClient.layout === 'dual' ? 'single' : 'dual';
+      updateRemoteLayoutUi();
+    });
+
+    dom.rmModeControl.addEventListener('click', () => {
+      state.remoteClient.mode = 'control';
+      updateRemoteModeUi();
+    });
+    dom.rmModeLaser.addEventListener('click', () => {
+      state.remoteClient.mode = 'laser';
+      updateRemoteModeUi();
+    });
+    dom.rmModeNote.addEventListener('click', () => {
+      state.remoteClient.mode = 'note';
+      updateRemoteModeUi();
+    });
+
+    // Laser Style Chips (จุด / วงแหวน / หางแสง)
+    dom.rmLaserBar.querySelectorAll('[data-laser-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.remoteClient.laserStyle = btn.dataset.laserStyle || 'dot';
+        dom.rmLaserBar.querySelectorAll('[data-laser-style]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    // Laser Color Dots
+    dom.rmLaserBar.querySelectorAll('[data-laser-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.remoteClient.laserColor = btn.dataset.laserColor || '#ef4444';
+        dom.rmLaserBar.querySelectorAll('[data-laser-color]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
     dom.rmPrev.addEventListener('click', () => { buzz(); sendRemote({ type: 'STEP', delta: -1 }); });
     dom.rmNext.addEventListener('click', () => { buzz(); sendRemote({ type: 'STEP', delta: 1 }); });
     dom.rmBlack.addEventListener('click', () => { buzz(); sendRemote({ type: 'BLACK' }); });
     dom.rmLock.addEventListener('click', () => { buzz(); sendRemote({ type: 'LOCK' }); });
 
-    const sendRmZoom = (z) => {
-      const rc = state.remoteClient;
-      rc.zoom = Math.abs(z - 1) < 0.02 ? 1 : clamp(z, 1, 4);
-      if (rc.zoom <= 1.005) { rc.panX = 0; rc.panY = 0; }
-      const maxPan = Math.max(0, (rc.zoom - 1) / 2);
-      rc.panX = clamp(rc.panX, -maxPan, maxPan);
-      rc.panY = clamp(rc.panY, -maxPan, maxPan);
-      applyRemotePreviewTransform();
-      sendRemote({ type: 'ZOOM', zoom: rc.zoom, panX: rc.panX, panY: rc.panY });
+    // Re-apply preview transforms cleanly on orientation/viewport resize
+    let rmResizeTimer = null;
+    const onRmResize = () => {
+      if (dom.remoteApp.classList.contains('hidden')) return;
+      clearTimeout(rmResizeTimer);
+      rmResizeTimer = setTimeout(() => {
+        state.remoteClient.displays.forEach((id) => applyCardPreviewTransform(id));
+      }, 80);
     };
-    dom.rmZoomOut.addEventListener('click', () => sendRmZoom(state.remoteClient.zoom - 0.25));
-    dom.rmZoomReset.addEventListener('click', () => sendRmZoom(1));
-    dom.rmZoomIn.addEventListener('click', () => sendRmZoom(state.remoteClient.zoom + 0.25));
-
-    dom.rmTabPad.addEventListener('click', () => {
-      dom.rmTabPad.classList.add('active');
-      dom.rmTabNote.classList.remove('active');
-      dom.rmPadPanel.classList.remove('hidden');
-      dom.rmNotePanel.classList.add('hidden');
-      applyRemoteLayoutFix();
-    });
-    dom.rmTabNote.addEventListener('click', () => {
-      dom.rmTabNote.classList.add('active');
-      dom.rmTabPad.classList.remove('active');
-      dom.rmNotePanel.classList.remove('hidden');
-      dom.rmPadPanel.classList.add('hidden');
-      applyRemoteLayoutFix();
-    });
-
-    // Keep iPad viewport and preview centered across rotation & Safari toolbar changes
-    window.addEventListener('resize', () => {
-      if (remoteFixActive) applyRemoteLayoutFix();
-    });
-    window.addEventListener('orientationchange', () => {
-      if (remoteFixActive) {
-        setTimeout(() => {
-          window.scrollTo(0, 0);
-          applyRemoteLayoutFix();
-        }, 180);
-      }
-    });
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => {
-        if (remoteFixActive) applyRemoteLayoutFix();
-      });
-    }
-
-    // Touchpad laser
-    let lastPadTs = 0;
-    const handlePad = (e) => {
-      const t = e.touches ? e.touches[0] : e;
-      if (!t) return;
-      const box = dom.rmTouchpad.getBoundingClientRect();
-      if (!box.width || !box.height) return;
-      const rc = state.remoteClient;
-      let x;
-      let y;
-      const hasPadImg = !!(dom.rmPadImg && !dom.rmPadImg.classList.contains('hidden') && dom.rmPadImg.naturalWidth > 0);
-      if (hasPadImg) {
-        const rect = computeRect(
-          box.width,
-          box.height,
-          dom.rmPadImg.naturalWidth,
-          dom.rmPadImg.naturalHeight,
-          rc.zoom || 1,
-          rc.panX || 0,
-          rc.panY || 0
-        );
-        x = clamp((t.clientX - box.left - rect.left) / Math.max(1, rect.drawW), 0, 1);
-        y = clamp((t.clientY - box.top - rect.top) / Math.max(1, rect.drawH), 0, 1);
-        dom.rmLaserDot.style.left = `${rect.left + x * rect.drawW}px`;
-        dom.rmLaserDot.style.top = `${rect.top + y * rect.drawH}px`;
-      } else {
-        x = clamp((t.clientX - box.left) / box.width, 0, 1);
-        y = clamp((t.clientY - box.top) / box.height, 0, 1);
-        dom.rmLaserDot.style.left = `${x * 100}%`;
-        dom.rmLaserDot.style.top = `${y * 100}%`;
-      }
-      dom.rmTouchpad.classList.add('is-pointing');
-      dom.rmLaserDot.classList.remove('hidden');
-
-      if (dom.rmPreviewLaserDot && dom.rmPreviewImg && !dom.rmPreviewImg.classList.contains('hidden') && dom.rmPreviewImg.naturalWidth > 0) {
-        const pBox = dom.rmPreviewWrap.getBoundingClientRect();
-        if (pBox.width && pBox.height) {
-          const pRect = computeRect(
-            pBox.width,
-            pBox.height,
-            dom.rmPreviewImg.naturalWidth,
-            dom.rmPreviewImg.naturalHeight,
-            rc.zoom || 1,
-            rc.panX || 0,
-            rc.panY || 0
-          );
-          dom.rmPreviewLaserDot.style.left = `${pRect.left + x * pRect.drawW}px`;
-          dom.rmPreviewLaserDot.style.top = `${pRect.top + y * pRect.drawH}px`;
-          dom.rmPreviewLaserDot.classList.remove('hidden');
-        }
-      }
-
-      const now = Date.now();
-      if (now - lastPadTs > 32) {
-        lastPadTs = now;
-        sendRemote({ type: 'LASER', active: true, x, y });
-      }
-    };
-    dom.rmTouchpad.addEventListener('pointerdown', (e) => { dom.rmTouchpad.setPointerCapture?.(e.pointerId); handlePad(e); });
-    dom.rmTouchpad.addEventListener('pointermove', (e) => { if (e.buttons || e.pointerType === 'touch') handlePad(e); });
-    const endPad = () => {
-      dom.rmTouchpad.classList.remove('is-pointing');
-      dom.rmLaserDot.classList.add('hidden');
-      dom.rmPreviewLaserDot?.classList.add('hidden');
-      sendRemote({ type: 'LASER', active: false });
-    };
-    dom.rmTouchpad.addEventListener('pointerup', endPad);
-    dom.rmTouchpad.addEventListener('pointercancel', endPad);
-
-    // Preview swipe (at 100%) + Drag-to-pan (at >100%) + Pinch-to-zoom + Double-tap
-    let panStart = null;
-    let swipeStart = null;
-    let pinchStart = null;
-    let lastTap = 0;
-    let lastPanTs = 0;
-
-    dom.rmPreviewWrap.addEventListener('touchstart', (e) => {
-      const rc = state.remoteClient;
-      if (e.touches.length === 2) {
-        pinchStart = {
-          dist: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY),
-          zoom: rc.zoom
-        };
-        panStart = null;
-        swipeStart = null;
-        return;
-      }
-      if (e.touches.length === 1) {
-        const now = Date.now();
-        if (now - lastTap < 270) {
-          sendRmZoom(rc.zoom > 1.05 ? 1 : 2);
-          lastTap = 0;
-          return;
-        }
-        lastTap = now;
-        const t = e.touches[0];
-        if (rc.zoom > 1.01) {
-          const box = dom.rmPreviewWrap.getBoundingClientRect();
-          const fitScale = Math.min(box.width / (dom.rmPreviewImg.naturalWidth || 16), box.height / (dom.rmPreviewImg.naturalHeight || 9));
-          panStart = {
-            x: t.clientX,
-            y: t.clientY,
-            panX: rc.panX,
-            panY: rc.panY,
-            fitW: (dom.rmPreviewImg.naturalWidth || 16) * fitScale,
-            fitH: (dom.rmPreviewImg.naturalHeight || 9) * fitScale
-          };
-          swipeStart = null;
-        } else {
-          swipeStart = { x: t.clientX, y: t.clientY };
-          panStart = null;
-        }
-      }
-    }, { passive: true });
-
-    dom.rmPreviewWrap.addEventListener('touchmove', (e) => {
-      const rc = state.remoteClient;
-      if (e.touches.length === 2 && pinchStart) {
-        e.preventDefault();
-        const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-        rc.zoom = clamp(pinchStart.zoom * (dist / Math.max(1, pinchStart.dist)), 1, 4);
-        const maxPan = Math.max(0, (rc.zoom - 1) / 2);
-        rc.panX = clamp(rc.panX, -maxPan, maxPan);
-        rc.panY = clamp(rc.panY, -maxPan, maxPan);
-        applyRemotePreviewTransform();
-        return;
-      }
-      if (panStart && e.touches.length === 1) {
-        e.preventDefault();
-        const t = e.touches[0];
-        const maxPan = Math.max(0, (rc.zoom - 1) / 2);
-        rc.panX = clamp(panStart.panX + (t.clientX - panStart.x) / Math.max(1, panStart.fitW), -maxPan, maxPan);
-        rc.panY = clamp(panStart.panY + (t.clientY - panStart.y) / Math.max(1, panStart.fitH), -maxPan, maxPan);
-        applyRemotePreviewTransform();
-        const now = Date.now();
-        if (now - lastPanTs > 50) {
-          lastPanTs = now;
-          sendRemote({ type: 'PAN', panX: rc.panX, panY: rc.panY });
-        }
-      }
-    }, { passive: false });
-
-    dom.rmPreviewWrap.addEventListener('touchend', (e) => {
-      const rc = state.remoteClient;
-      if (pinchStart && e.touches.length < 2) {
-        pinchStart = null;
-        sendRemote({ type: 'ZOOM', zoom: rc.zoom, panX: rc.panX, panY: rc.panY });
-      }
-      if (panStart) {
-        panStart = null;
-        sendRemote({ type: 'PAN', panX: rc.panX, panY: rc.panY });
-      }
-      if (swipeStart && e.changedTouches[0]) {
-        const dx = e.changedTouches[0].clientX - swipeStart.x;
-        const dy = e.changedTouches[0].clientY - swipeStart.y;
-        if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy)) {
-          buzz();
-          sendRemote({ type: 'STEP', delta: dx < 0 ? 1 : -1 });
-        }
-        swipeStart = null;
-      }
-    }, { passive: true });
+    window.addEventListener('resize', onRmResize);
+    window.addEventListener('orientationchange', onRmResize);
   }
 
   // ================= EVENT BINDINGS =================
@@ -2128,31 +2630,34 @@
 
     dom.btnLaser.addEventListener('click', () => {
       state.tool = state.tool === 'laser' ? 'none' : 'laser';
-      renderMainStage();
+      updateStageToolbar();
+    });
+    dom.desktopLaserStyle?.addEventListener('change', (e) => {
+      state.desktopLaserStyle = e.target.value || 'dot';
     });
     dom.btnPen.addEventListener('click', () => {
       state.tool = state.tool === 'pen' ? 'none' : 'pen';
-      renderMainStage();
+      updateStageToolbar();
     });
     dom.btnUndo.addEventListener('click', () => {
       const d = getActiveDisplay();
       const key = strokeKey(d);
       if (state.strokes[key]?.length) {
         state.strokes[key].pop();
-        drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d);
+        scheduleActiveOverlayDraw();
         syncProjector(d);
       }
     });
     dom.btnClearDraw.addEventListener('click', () => {
       const d = getActiveDisplay();
       delete state.strokes[strokeKey(d)];
-      drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d);
+      scheduleActiveOverlayDraw();
       syncProjector(d);
     });
 
-    dom.btnLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false); });
-    dom.btnBlack.addEventListener('click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false); });
-    dom.btnWhite.addEventListener('click', () => { const d = getActiveDisplay(); d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, false); });
+    dom.btnLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, false); });
+    dom.btnBlack.addEventListener('click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false, false); });
+    dom.btnWhite.addEventListener('click', () => { const d = getActiveDisplay(); d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, false, false); });
 
     dom.btnFullModal.addEventListener('click', () => {
       dom.fsModal.classList.remove('hidden');
@@ -2165,14 +2670,25 @@
     dom.fsZoomOut.addEventListener('click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.fsWrap, fsRect, fsOrig); });
     dom.fsZoomReset.addEventListener('click', () => { const d = getActiveDisplay(); setZoomAt(d, 1, undefined, undefined, dom.fsWrap, fsRect, fsOrig); });
     dom.fsZoomIn.addEventListener('click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.fsWrap, fsRect, fsOrig); });
-    dom.fsLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false); renderFullscreenStage(); });
-    dom.fsBlack.addEventListener('click', () => { const d = getActiveDisplay(); d.black = !d.black; onDisplayChanged(d, false); renderFullscreenStage(); });
+    dom.fsLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, false); });
+    dom.fsBlack.addEventListener('click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false, false); });
 
     dom.btnAddDisplay.addEventListener('click', () => {
-      const nextChar = String.fromCharCode(65 + state.displays.length);
-      state.displays.push(makeDisplay(nextChar));
+      if (state.displays.length >= 8) {
+        showToast('รองรับสูงสุด 8 หน้าจอ');
+        return;
+      }
+      const used = new Set(state.displays.map((d) => d.id));
+      let nextChar = 'A';
+      for (let i = 0; i < 26; i++) {
+        const ch = String.fromCharCode(65 + i);
+        if (!used.has(ch)) { nextChar = ch; break; }
+      }
+      const newDisp = makeDisplay(nextChar);
+      state.displays.push(newDisp);
       renderDisplayCards();
       sendHostMeta();
+      scheduleRemotePreview(newDisp.id);
     });
 
     dom.noteInput.addEventListener('input', () => {
@@ -2181,7 +2697,8 @@
       if (!key) return;
       state.notes[key] = dom.noteInput.value;
       saveNotes();
-      scheduleRemotePreview(d.id);
+      clearTimeout(noteSyncTimer);
+      noteSyncTimer = setTimeout(() => sendRemoteState(d.id), 250);
     });
 
     dom.btnTimerToggle.addEventListener('click', () => {
@@ -2231,18 +2748,18 @@
         stepDisplay(d, -1);
       } else if (e.code === 'KeyL') {
         d.locked = !d.locked;
-        onDisplayChanged(d, false);
+        onDisplayChanged(d, false, false);
       } else if (e.code === 'KeyB') {
         d.black = !d.black;
         if (d.black) d.white = false;
-        onDisplayChanged(d, false);
+        onDisplayChanged(d, false, false);
       } else if (e.code === 'KeyW') {
         d.white = !d.white;
         if (d.white) d.black = false;
-        onDisplayChanged(d, false);
+        onDisplayChanged(d, false, false);
       } else if (e.code === 'KeyP') {
         state.tool = state.tool === 'laser' ? 'none' : 'laser';
-        renderMainStage();
+        updateStageToolbar();
       } else if (e.code === 'KeyC') {
         dom.btnClearDraw.click();
       } else if (e.code === 'KeyG') {
@@ -2259,13 +2776,23 @@
     bindStagePointers(dom.stageWrap, dom.overlayCanvas, dom.baseCanvas, () => stageRect, () => stageOrig, false);
     bindStagePointers(dom.fsWrap, dom.fsOverlayCanvas, dom.fsBaseCanvas, () => fsRect, () => fsOrig, true);
 
-    if ('ResizeObserver' in window) {
-      new ResizeObserver(() => renderMainStage()).observe(dom.stageWrap);
-      new ResizeObserver(() => {
+    const scheduleStageResize = () => {
+      if (!dom.remoteApp.classList.contains('hidden')) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        renderMainStage();
         if (!dom.fsModal.classList.contains('hidden')) renderFullscreenStage();
+      }, 100);
+    };
+
+    if ('ResizeObserver' in window) {
+      new ResizeObserver(scheduleStageResize).observe(dom.stageWrap);
+      new ResizeObserver(() => {
+        if (!dom.fsModal.classList.contains('hidden')) scheduleStageResize();
       }).observe(dom.fsWrap);
+    } else {
+      window.addEventListener('resize', scheduleStageResize);
     }
-    window.addEventListener('resize', () => renderMainStage());
   }
 
   // ================= INIT =================
