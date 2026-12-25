@@ -31,6 +31,7 @@
         <button id="btnWakeLock" class="btn" type="button" title="ป้องกันหน้าจอดับ">กันจอดับ</button>
         <button id="btnSlideSorter" class="btn" type="button" title="ภาพรวมสไลด์ (G)">ภาพรวม</button>
         <button id="btnMobileModal" class="btn" type="button">รีโมทมือถือ</button>
+        <button id="btnReviewerModal" class="btn" type="button" title="สร้าง QR ให้อาจารย์เข้ามาวงแก้บนสไลด์ (เลื่อนสไลด์ไม่ได้)">QR อาจารย์ <span id="reviewerCountBadge" class="badge hidden">0</span></button>
         <button id="btnEnterRemote" class="btn btn-ghost" type="button" title="สลับไปหน้ารีโมทบนอุปกรณ์นี้">โหมดรีโมท</button>
       </div>
     </header>
@@ -69,6 +70,10 @@
           <div class="stage-meta-right">
             <span class="hint-text">ล้อเมาส์: ซูม · ลากขณะซูม: เลื่อน · G: ภาพรวม</span>
           </div>
+        </div>
+        <div id="stageReviewerBar" class="stage-reviewer-bar hidden">
+          <div id="stageReviewerLegend" class="rv-legend"></div>
+          <button id="btnToggleReviewerStrokes" class="btn btn-xs" type="button">ซ่อนเส้นอาจารย์</button>
         </div>
 
         <div id="stageWrap" class="stage-wrap" tabindex="0">
@@ -237,6 +242,41 @@
     </div>
   </div>
 
+  <!-- ================= TEACHER / REVIEWER QR MODAL ================= -->
+  <div id="reviewerModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>QR สำหรับอาจารย์ / กรรมการ (วงแก้ได้ · เลื่อนสไลด์ไม่ได้)</span>
+        <button id="reviewerClose" class="btn btn-xs" type="button">ปิด</button>
+      </div>
+      <div class="qr-layout">
+        <div id="rvQrBox" class="qr-box"></div>
+        <div class="qr-info">
+          <div class="label-small">รหัสห้องสำหรับอาจารย์ (แยกจากรีโมทผู้นำเสนอ)</div>
+          <div id="rvRoomCodeText" class="room-code">------</div>
+          <div id="rvPeerStatusText" class="status-pill">กำลังเตรียมห้อง...</div>
+          <div class="url-block">
+            <div class="label-small">ลิงก์สำหรับอาจารย์ (เข้าได้หลายคน สีปากกาไม่ซ้ำกันอัตโนมัติ)</div>
+            <div id="rvUrlPreview" class="url-preview"></div>
+          </div>
+          <div class="qr-buttons">
+            <button id="btnCopyRvUrl" class="btn" type="button">คัดลอกลิงก์อาจารย์</button>
+            <button id="btnOpenRvSelf" class="btn btn-primary" type="button">ทดลองเปิดหน้าอาจารย์</button>
+          </div>
+        </div>
+      </div>
+      <div class="rv-modal-users">
+        <div class="section-head">
+          <span>อาจารย์ที่เชื่อมต่ออยู่</span>
+          <button id="btnClearAllRvStrokes" class="btn btn-xs" type="button">ล้างเส้นอาจารย์หน้านี้</button>
+        </div>
+        <div id="reviewerUserList" class="rv-user-list">
+          <div class="muted-empty">ยังไม่มีอาจารย์สแกนเข้าห้อง — สแกน QR ด้านบนเพื่อเริ่มวงแก้บนสไลด์</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= MOBILE REMOTE APP (DUAL-SCREEN SCROLLABLE + LASER MODES) ================= -->
   <div id="remoteApp" class="remote-app hidden">
     <header class="rm-top">
@@ -302,6 +342,60 @@
       <button id="rmBlack" class="rm-sec-btn" type="button">จอดำ</button>
       <button id="rmLock" class="rm-sec-btn" type="button">ปักหมุด</button>
       <button id="rmNext" class="rm-nav-btn primary" type="button">ถัดไป ▶</button>
+    </footer>
+  </div>
+
+  <!-- ================= TEACHER / REVIEWER APP (READ-ONLY SLIDES + MULTI-USER PEN) ================= -->
+  <div id="reviewerApp" class="remote-app reviewer-app hidden">
+    <header class="rm-top">
+      <div class="rm-top-left">
+        <span id="rvStatus" class="rm-status">โหมดอาจารย์</span>
+        <button id="rvReconnectBtn" class="btn btn-xs hidden" type="button">เชื่อมใหม่</button>
+      </div>
+      <div id="rvDisplayTabs" class="rm-targets"></div>
+      <div class="rm-top-right">
+        <span id="rvMyBadge" class="rv-my-badge hidden"><span id="rvMyColorDot" class="rv-dot"></span><span id="rvMyNameText">อาจารย์</span></span>
+      </div>
+    </header>
+
+    <div id="rvJoinBox" class="rm-join">
+      <div class="rm-join-card">
+        <div class="rm-join-title">เข้าห้องตรวจสไลด์ (สำหรับอาจารย์)</div>
+        <div class="rv-join-note">วงแก้ด้วยปากกาขึ้นบนสไลด์ผู้นำเสนอได้ทันที · ไม่สามารถเลื่อนสไลด์ของผู้นำเสนอได้</div>
+        <input id="rvNameInput" class="input rv-name-input" type="text" maxlength="24" placeholder="ชื่อของคุณ (เช่น อ.สมชาย)" />
+        <input id="rvJoinInput" class="rm-join-input" type="text" maxlength="6" autocapitalize="characters" placeholder="ABC123" />
+        <button id="rvJoinBtn" class="btn btn-primary rm-join-btn" type="button">เข้าร่วมวงแก้สไลด์</button>
+        <div id="rvJoinError" class="rm-error"></div>
+      </div>
+    </div>
+
+    <div class="rv-info-strip">
+      <span id="rvSlideMeta" class="rv-slide-meta">จอ A · 0 / 0 · ผู้นำเสนอคุมสไลด์</span>
+      <div id="rvUsersBar" class="rv-legend"></div>
+    </div>
+
+    <div id="rvStageWrap" class="rv-stage-wrap">
+      <img id="rvSlideImg" class="rv-slide-img hidden" alt="สไลด์สำหรับตรวจแก้" draggable="false" />
+      <div id="rvSlideEmpty" class="rm-card-empty">รอภาพสไลด์จากผู้นำเสนอ...</div>
+      <canvas id="rvDrawCanvas" class="rv-draw-canvas"></canvas>
+    </div>
+
+    <footer class="rv-bottom">
+      <div class="rv-tool-row">
+        <div class="rv-seg">
+          <button id="rvToolPen" class="rm-chip active" type="button">ปากกา</button>
+          <button id="rvToolHigh" class="rm-chip" type="button">ไฮไลท์</button>
+        </div>
+        <div class="rv-seg">
+          <button class="rm-chip rv-size-btn" data-rv-size="0.003" type="button">เล็ก</button>
+          <button class="rm-chip rv-size-btn active" data-rv-size="0.0055" type="button">กลาง</button>
+          <button class="rm-chip rv-size-btn" data-rv-size="0.009" type="button">ใหญ่</button>
+        </div>
+      </div>
+      <div class="rv-action-row">
+        <button id="rvUndoBtn" class="btn rv-act-btn" type="button">ย้อนกลับเส้นฉัน</button>
+        <button id="rvClearMineBtn" class="btn rv-act-btn" type="button">ล้างเส้นของฉัน</button>
+      </div>
     </footer>
   </div>
 

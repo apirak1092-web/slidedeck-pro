@@ -519,6 +519,8 @@
         if (Array.isArray(state.strokes)) {
           for (const st of state.strokes) {
             if (!st.points || st.points.length < 2) continue;
+            ctx.save();
+            ctx.globalAlpha = typeof st.alpha === 'number' ? st.alpha : 1;
             ctx.beginPath();
             ctx.strokeStyle = st.color || '#ef4444';
             ctx.lineWidth = Math.max(1.5, (st.width || 0.004) * r.drawW);
@@ -531,6 +533,32 @@
               else ctx.lineTo(x, y);
             });
             ctx.stroke();
+            ctx.restore();
+          }
+
+          ctx.font = '600 12px "Noto Sans Thai", "Inter", sans-serif';
+          ctx.textBaseline = 'middle';
+          for (const st of state.strokes) {
+            if (!st.isReviewer || !st.authorName || !st.points || !st.points.length) continue;
+            const anchorPt = st.points[0];
+            const px = r.left + anchorPt.x * r.drawW;
+            const py = r.top + anchorPt.y * r.drawH;
+            const label = st.authorName;
+            const tw = ctx.measureText(label).width;
+            const padX = 7;
+            const bw = tw + padX * 2;
+            const bh = 20;
+            const bx = clamp(px - bw / 2, r.left + 4, r.left + r.drawW - bw - 4);
+            const by = clamp(py - bh - 6, r.top + 4, r.top + r.drawH - bh - 4);
+            ctx.save();
+            ctx.fillStyle = st.color || '#2563eb';
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 10);
+            else ctx.rect(bx, by, bw, bh);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(label, bx + padX, by + bh / 2 + 0.5);
+            ctx.restore();
           }
         }
         ctx.restore();
