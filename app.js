@@ -3522,9 +3522,7 @@
 
   function renderReviewerClientUsers() {
     const rv = state.reviewerClient;
-    const users = rv.users || [];
-    dom.rvUsersBar.classList.toggle('hidden', users.length === 0);
-    dom.rvUsersBar.innerHTML = users.map((u) => (
+    dom.rvUsersBar.innerHTML = (rv.users || []).map((u) => (
       `<span class="rv-user-pill"><span class="rv-dot" style="background:${escapeHtml(u.color)}"></span>${escapeHtml(u.name)}</span>`
     )).join('');
   }
@@ -3632,20 +3630,23 @@
   function renderReviewerStage() {
     const rv = state.reviewerClient;
     const scr = ensureReviewerScreen(rv.viewDisplay);
-    dom.rvSlideMeta.textContent = scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0';
+    dom.rvSlideMeta.textContent = `จอ ${rv.viewDisplay} · ${scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0'}`;
     dom.rvPrevSlide.disabled = scr.total <= 1 || scr.page <= 1;
     dom.rvNextSlide.disabled = scr.total <= 1 || scr.page >= scr.total;
 
     if (scr.total > 0) {
-      dom.rvFollowBtn.classList.remove('hidden');
       const isFollowing = scr.followHost !== false && scr.page === scr.hostPage;
+      dom.rvFollowBtn.disabled = isFollowing;
       dom.rvFollowBtn.classList.toggle('is-following', isFollowing);
       dom.rvFollowBtn.classList.toggle('is-detached', !isFollowing);
       dom.rvFollowBtn.textContent = isFollowing
         ? '● ตามจอจริง'
-        : `↩ ตามจอจริง (หน้า ${scr.hostPage || 1})`;
+        : `↩ ตามจอจริง (${scr.hostPage || 1})`;
     } else {
-      dom.rvFollowBtn.classList.add('hidden');
+      dom.rvFollowBtn.disabled = true;
+      dom.rvFollowBtn.classList.add('is-following');
+      dom.rvFollowBtn.classList.remove('is-detached');
+      dom.rvFollowBtn.textContent = '● ตามจอจริง';
     }
 
     if (scr.dataUrl) {
