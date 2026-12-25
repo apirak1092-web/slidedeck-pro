@@ -23,6 +23,8 @@
     btnWakeLock: $('btnWakeLock'),
     btnSlideSorter: $('btnSlideSorter'),
     btnMobileModal: $('btnMobileModal'),
+    btnReviewerModal: $('btnReviewerModal'),
+    reviewerCountBadge: $('reviewerCountBadge'),
     btnEnterRemote: $('btnEnterRemote'),
     deckCount: $('deckCount'),
     deckList: $('deckList'),
@@ -31,6 +33,9 @@
     stageDisplayLabel: $('stageDisplayLabel'),
     stageDeckLabel: $('stageDeckLabel'),
     stageLockBadge: $('stageLockBadge'),
+    stageReviewerBar: $('stageReviewerBar'),
+    stageReviewerLegend: $('stageReviewerLegend'),
+    btnToggleReviewerStrokes: $('btnToggleReviewerStrokes'),
     stageWrap: $('stageWrap'),
     baseCanvas: $('baseCanvas'),
     stageVideoLayer: $('stageVideoLayer'),
@@ -92,6 +97,17 @@
     remoteUrlPreview: $('remoteUrlPreview'),
     btnCopyUrl: $('btnCopyUrl'),
     btnOpenRemoteSelf: $('btnOpenRemoteSelf'),
+    // Teacher / Reviewer Modal
+    reviewerModal: $('reviewerModal'),
+    reviewerClose: $('reviewerClose'),
+    rvQrBox: $('rvQrBox'),
+    rvRoomCodeText: $('rvRoomCodeText'),
+    rvPeerStatusText: $('rvPeerStatusText'),
+    rvUrlPreview: $('rvUrlPreview'),
+    btnCopyRvUrl: $('btnCopyRvUrl'),
+    btnOpenRvSelf: $('btnOpenRvSelf'),
+    btnClearAllRvStrokes: $('btnClearAllRvStrokes'),
+    reviewerUserList: $('reviewerUserList'),
     toast: $('toast'),
     // Mobile Remote
     rmRoomStatus: $('rmRoomStatus'),
@@ -116,8 +132,36 @@
     rmPrev: $('rmPrev'),
     rmBlack: $('rmBlack'),
     rmLock: $('rmLock'),
-    rmNext: $('rmNext')
+    rmNext: $('rmNext'),
+    // Teacher / Reviewer App
+    reviewerApp: $('reviewerApp'),
+    rvStatus: $('rvStatus'),
+    rvReconnectBtn: $('rvReconnectBtn'),
+    rvDisplayTabs: $('rvDisplayTabs'),
+    rvMyBadge: $('rvMyBadge'),
+    rvMyColorDot: $('rvMyColorDot'),
+    rvMyNameText: $('rvMyNameText'),
+    rvJoinBox: $('rvJoinBox'),
+    rvNameInput: $('rvNameInput'),
+    rvJoinInput: $('rvJoinInput'),
+    rvJoinBtn: $('rvJoinBtn'),
+    rvJoinError: $('rvJoinError'),
+    rvSlideMeta: $('rvSlideMeta'),
+    rvUsersBar: $('rvUsersBar'),
+    rvStageWrap: $('rvStageWrap'),
+    rvSlideImg: $('rvSlideImg'),
+    rvSlideEmpty: $('rvSlideEmpty'),
+    rvDrawCanvas: $('rvDrawCanvas'),
+    rvToolPen: $('rvToolPen'),
+    rvToolHigh: $('rvToolHigh'),
+    rvUndoBtn: $('rvUndoBtn'),
+    rvClearMineBtn: $('rvClearMineBtn')
   };
+
+  const REVIEWER_COLORS = [
+    '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#db2777',
+    '#0891b2', '#ca8a04', '#dc2626', '#4f46e5', '#059669'
+  ];
 
   // ================= STATE =================
   const state = {
@@ -130,9 +174,10 @@
     tool: 'none', // 'none' | 'laser' | 'pen'
     desktopLaserStyle: 'dot', // 'dot' | 'ring' | 'trail'
     desktopLaserColor: '#ef4444',
+    showReviewerStrokes: true,
     screens: [],
     notes: loadNotes(),
-    strokes: {}, // key `${deckId}:${page}` -> [{ color, width, points }]
+    strokes: {}, // key `${deckId}:${page}` -> [{ id, authorId, authorName, isReviewer, color, width, alpha, points }]
     laser: {}, // displayId -> { active, x, y, style, color }
     laserTrails: {}, // displayId -> [{ x, y, t, color }]
     timer: { running: false, sec: 0, iv: null },
@@ -140,6 +185,8 @@
     roomCode: genRoomCode(),
     peerHost: null,
     remoteConns: new Set(),
+    reviewerConns: new Map(), // conn -> { id, name, color }
+    reviewerSeq: 0,
     remoteTarget: 'A',
     remoteClient: {
       peer: null,
@@ -152,6 +199,19 @@
       laserStyle: 'dot', // 'dot' | 'ring' | 'trail'
       laserColor: '#ef4444',
       activeCardTarget: 'A'
+    },
+    reviewerClient: {
+      peer: null,
+      conn: null,
+      lastRoom: '',
+      me: null, // { id, name, color }
+      users: [],
+      displays: ['A', 'B'],
+      viewDisplay: 'A',
+      screens: {}, // displayId -> { dataUrl, page, total, strokes }
+      tool: 'pen', // 'pen' | 'highlighter'
+      width: 0.0055,
+      localDraft: null
     }
   };
 
@@ -349,6 +409,13 @@
   }
 
   // ================= BROADCAST SYNC =================
+  function getVisibleStrokesForDisplay(d) {
+    if (!d || !d.deckId) return [];
+    const list = state.strokes[strokeKey(d)] || [];
+    if (state.showReviewerStrokes) return list;
+    return list.filter((st) => !st.isReviewer);
+  }
+
   function serializeDisplay(d) {
     const deck = getDeckById(d.deckId);
     return {
@@ -365,7 +432,7 @@
       locked: d.locked,
       black: d.black,
       white: d.white,
-      strokes: d.deckId ? (state.strokes[strokeKey(d)] || []) : [],
+      strokes: getVisibleStrokesForDisplay(d),
       laser: state.laser[d.id] || null
     };
   }
@@ -1169,6 +1236,62 @@
     }
   }
 
+  function drawStrokesList(ctx, rect, list) {
+    if (!Array.isArray(list) || !list.length) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rect.left, rect.top, rect.drawW, rect.drawH);
+    ctx.clip();
+
+    // Draw stroke paths first
+    for (const st of list) {
+      if (!st.points || st.points.length < 2) continue;
+      ctx.save();
+      ctx.globalAlpha = typeof st.alpha === 'number' ? st.alpha : 1;
+      ctx.beginPath();
+      ctx.strokeStyle = st.color || '#ef4444';
+      ctx.lineWidth = Math.max(1.5, (st.width || 0.004) * rect.drawW);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      st.points.forEach((pt, idx) => {
+        const x = rect.left + pt.x * rect.drawW;
+        const y = rect.top + pt.y * rect.drawH;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draw crisp author name pill on each reviewer stroke so every teacher's mark is immediately identifiable
+    ctx.font = '600 11px "Noto Sans Thai", "Inter", sans-serif';
+    ctx.textBaseline = 'middle';
+    for (const st of list) {
+      if (!st.isReviewer || !st.authorName || !st.points || !st.points.length) continue;
+      const anchorPt = st.points[0];
+      const px = rect.left + anchorPt.x * rect.drawW;
+      const py = rect.top + anchorPt.y * rect.drawH;
+      const label = st.authorName;
+      const tw = ctx.measureText(label).width;
+      const padX = 6;
+      const bw = tw + padX * 2;
+      const bh = 18;
+      const bx = clamp(px - bw / 2, rect.left + 4, rect.left + rect.drawW - bw - 4);
+      const by = clamp(py - bh - 6, rect.top + 4, rect.top + rect.drawH - bh - 4);
+
+      ctx.save();
+      ctx.fillStyle = st.color || '#2563eb';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 9);
+      else ctx.rect(bx, by, bw, bh);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, bx + padX, by + bh / 2 + 0.5);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function drawOverlayLayer(canvas, wrap, rect, display) {
     const stageW = Math.max(1, wrap.clientWidth);
     const stageH = Math.max(1, wrap.clientHeight);
@@ -1185,28 +1308,7 @@
     if (!display || !display.deckId || !rect) return false;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(rect.left, rect.top, rect.drawW, rect.drawH);
-    ctx.clip();
-
-    const list = state.strokes[strokeKey(display)] || [];
-    for (const st of list) {
-      if (!st.points || st.points.length < 2) continue;
-      ctx.beginPath();
-      ctx.strokeStyle = st.color || '#ef4444';
-      ctx.lineWidth = Math.max(1.5, (st.width || 0.004) * rect.drawW);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      st.points.forEach((pt, idx) => {
-        const x = rect.left + pt.x * rect.drawW;
-        const y = rect.top + pt.y * rect.drawH;
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
-    }
-    ctx.restore();
+    drawStrokesList(ctx, rect, getVisibleStrokesForDisplay(display));
 
     const laser = state.laser[display.id];
     const trail = state.laserTrails[display.id];
@@ -1797,6 +1899,7 @@
       if (drawing) {
         drawing = null;
         syncProjector(d);
+        broadcastStrokesToReviewers(d);
       }
       if (draggingPan) {
         draggingPan = null;
@@ -1895,9 +1998,185 @@
     }
   }
 
+  function buildReviewerUrl() {
+    const base = (dom.customBaseUrl.value.trim() || getDefaultBaseUrl()).split('#')[0].split('?')[0];
+    return `${base}?review=${encodeURIComponent(state.roomCode)}`;
+  }
+
+  async function renderReviewerQrCode() {
+    const url = buildReviewerUrl();
+    dom.rvUrlPreview.textContent = url;
+    dom.rvRoomCodeText.textContent = state.roomCode;
+    dom.rvQrBox.innerHTML = '';
+    try {
+      const QR = await waitForGlobal('QRCode');
+      new QR(dom.rvQrBox, { text: url, width: 174, height: 174, colorDark: '#111111', colorLight: '#ffffff', correctLevel: QR.CorrectLevel.M });
+    } catch (_) {
+      dom.rvQrBox.textContent = 'สร้าง QR ไม่สำเร็จ';
+    }
+  }
+
+  function assignReviewerProfile(rawName) {
+    state.reviewerSeq++;
+    const usedColors = new Set();
+    const usedNames = new Set();
+    state.reviewerConns.forEach((info) => {
+      usedColors.add(info.color);
+      usedNames.add(info.name);
+    });
+
+    let color = REVIEWER_COLORS.find((c) => !usedColors.has(c));
+    if (!color) {
+      const hue = Math.round((state.reviewerSeq * 137.508) % 360);
+      color = `hsl(${hue}, 78%, 45%)`;
+    }
+
+    const baseName = String(rawName || '').trim().slice(0, 22) || `อาจารย์ ${state.reviewerSeq}`;
+    let name = baseName;
+    let suffix = 2;
+    while (usedNames.has(name)) {
+      name = `${baseName} (${suffix++})`;
+    }
+
+    return {
+      id: `rv_${Date.now()}_${state.reviewerSeq}`,
+      name,
+      color
+    };
+  }
+
+  function getReviewerUsersList() {
+    const users = [];
+    state.reviewerConns.forEach((info) => users.push({ id: info.id, name: info.name, color: info.color }));
+    return users;
+  }
+
+  function renderReviewerUsersUi() {
+    const users = getReviewerUsersList();
+    const count = users.length;
+
+    dom.reviewerCountBadge.textContent = String(count);
+    dom.reviewerCountBadge.classList.toggle('hidden', count === 0);
+    dom.rvPeerStatusText.textContent = count
+      ? `อาจารย์เชื่อมต่อแล้ว ${count} ท่าน`
+      : (state.peerHost && !state.peerHost.destroyed ? 'พร้อมรับอาจารย์สแกนเข้าห้อง' : 'กำลังเตรียมห้อง...');
+
+    // Desktop Stage Legend Bar
+    dom.stageReviewerBar.classList.toggle('hidden', count === 0);
+    dom.stageReviewerLegend.innerHTML = users.map((u) => (
+      `<span class="rv-user-pill"><span class="rv-dot" style="background:${escapeHtml(u.color)}"></span>${escapeHtml(u.name)}</span>`
+    )).join('');
+
+    // Reviewer Modal User List
+    if (!count) {
+      dom.reviewerUserList.innerHTML = '<div class="muted-empty">ยังไม่มีอาจารย์สแกนเข้าห้อง — สแกน QR ด้านบนเพื่อเริ่มวงแก้บนสไลด์</div>';
+    } else {
+      dom.reviewerUserList.innerHTML = '';
+      users.forEach((u) => {
+        const row = document.createElement('div');
+        row.className = 'rv-user-row';
+        row.innerHTML = `
+          <div class="rv-user-row-left">
+            <span class="rv-dot" style="background:${escapeHtml(u.color)}"></span>
+            <span>${escapeHtml(u.name)}</span>
+          </div>
+          <button class="btn btn-xs rv-clear-one" type="button">ล้างเส้นท่านนี้</button>
+        `;
+        row.querySelector('.rv-clear-one').addEventListener('click', () => {
+          const d = getActiveDisplay();
+          const key = strokeKey(d);
+          if (key && state.strokes[key]) {
+            state.strokes[key] = state.strokes[key].filter((st) => st.authorId !== u.id);
+            scheduleActiveOverlayDraw();
+            syncProjector(d);
+            broadcastStrokesToReviewers(d);
+          }
+        });
+        dom.reviewerUserList.appendChild(row);
+      });
+    }
+
+    // Broadcast updated user list to all connected reviewers
+    const payload = { type: 'REVIEWER_USERS', users };
+    state.reviewerConns.forEach((_, c) => { if (c.open) c.send(payload); });
+  }
+
+  function broadcastStrokesToReviewers(d, targetConn) {
+    if (!d) return;
+    if (!state.reviewerConns.size && !targetConn) return;
+    const msg = {
+      type: 'STROKES_SYNC',
+      displayId: d.id,
+      page: d.page,
+      strokes: d.deckId ? (state.strokes[strokeKey(d)] || []) : []
+    };
+    if (targetConn) {
+      if (targetConn.open) targetConn.send(msg);
+    } else {
+      state.reviewerConns.forEach((_, c) => { if (c.open) c.send(msg); });
+    }
+  }
+
+  function handleReviewerCmd(conn, cmd) {
+    const user = state.reviewerConns.get(conn);
+    if (!user || !cmd || !cmd.type) return;
+
+    // STRICT ROLE GUARD: Reviewers can ONLY draw/undo/clear their own strokes — NEVER change slides/zoom/black/lock!
+    const d = getDisplayById(cmd.displayId) || getActiveDisplay();
+    if (!d || !d.deckId) return;
+    const key = strokeKey(d);
+
+    if (cmd.type === 'RV_STROKE_UPDATE' || cmd.type === 'RV_STROKE_DONE') {
+      if (!Array.isArray(cmd.points) || cmd.points.length < 2) return;
+      if (!state.strokes[key]) state.strokes[key] = [];
+      const list = state.strokes[key];
+      const strokeId = String(cmd.strokeId || `${user.id}_${Date.now()}`);
+      const cleanPoints = cmd.points.slice(0, 600).map((pt) => ({
+        x: clamp(Number(pt.x) || 0, 0, 1),
+        y: clamp(Number(pt.y) || 0, 0, 1)
+      }));
+      const strokeObj = {
+        id: strokeId,
+        authorId: user.id,
+        authorName: user.name,
+        isReviewer: true,
+        color: user.color,
+        width: clamp(Number(cmd.width) || 0.0055, 0.002, 0.025),
+        alpha: clamp(Number(cmd.alpha) || 1, 0.2, 1),
+        points: cleanPoints
+      };
+      const existingIdx = list.findIndex((st) => st.id === strokeId && st.authorId === user.id);
+      if (existingIdx >= 0) list[existingIdx] = strokeObj;
+      else list.push(strokeObj);
+
+      if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+      syncProjector(d);
+      broadcastStrokesToReviewers(d);
+    } else if (cmd.type === 'RV_UNDO') {
+      const list = state.strokes[key];
+      if (!list || !list.length) return;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].authorId === user.id) {
+          list.splice(i, 1);
+          break;
+        }
+      }
+      if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+      syncProjector(d);
+      broadcastStrokesToReviewers(d);
+    } else if (cmd.type === 'RV_CLEAR_MINE') {
+      if (!state.strokes[key]) return;
+      state.strokes[key] = state.strokes[key].filter((st) => st.authorId !== user.id);
+      if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+      syncProjector(d);
+      broadcastStrokesToReviewers(d);
+    }
+  }
+
   async function ensureHostPeer() {
     if (state.peerHost && !state.peerHost.destroyed) return;
     dom.peerStatusText.textContent = 'กำลังเชื่อมต่อ PeerJS...';
+    dom.rvPeerStatusText.textContent = 'กำลังเชื่อมต่อ PeerJS...';
     try {
       const PeerLib = await waitForGlobal('Peer');
       const peer = new PeerLib(`slidedeck-${state.roomCode}`, { debug: 0 });
@@ -1906,19 +2185,47 @@
       peer.on('open', () => {
         dom.peerStatusText.textContent = 'พร้อมรับการเชื่อมต่อจากมือถือ';
         dom.peerStatusText.classList.add('ok');
+        dom.rvPeerStatusText.textContent = 'พร้อมรับอาจารย์สแกนเข้าห้อง';
+        dom.rvPeerStatusText.classList.add('ok');
       });
       peer.on('connection', (conn) => {
+        const isReviewer = conn.metadata && conn.metadata.role === 'reviewer';
+
+        if (isReviewer) {
+          const profile = assignReviewerProfile(conn.metadata.name);
+          state.reviewerConns.set(conn, profile);
+          conn.on('open', () => {
+            renderReviewerUsersUi();
+            conn.send({
+              type: 'REVIEWER_WELCOME',
+              me: profile,
+              displays: state.displays.map((d) => d.id),
+              users: getReviewerUsersList()
+            });
+            state.displays.forEach((d) => {
+              sendRemotePreview(d.id, conn);
+              broadcastStrokesToReviewers(d, conn);
+            });
+            showToast(`${profile.name} เข้าร่วมวงแก้สไลด์แล้ว`);
+          });
+          conn.on('data', (data) => handleReviewerCmd(conn, data));
+          conn.on('close', () => {
+            state.reviewerConns.delete(conn);
+            renderReviewerUsersUi();
+          });
+          return;
+        }
+
+        // Presenter Remote Control connection
         state.remoteConns.add(conn);
         conn.on('open', () => {
           dom.peerStatusText.textContent = `มือถือเชื่อมต่อแล้ว (${state.remoteConns.size})`;
           sendHostMeta(conn);
-          // Push all displays so the phone immediately renders its dual-screen scrollable preview
           state.displays.forEach((d) => sendRemotePreview(d.id, conn));
         });
         conn.on('data', (data) => handleRemoteCmd(data));
         conn.on('close', () => {
           state.remoteConns.delete(conn);
-          // Prevent stuck laser when a phone disconnects mid-point
           state.displays.forEach((d) => {
             if (state.laser[d.id]) {
               state.laser[d.id] = null;
@@ -1934,9 +2241,12 @@
       peer.on('error', (err) => {
         dom.peerStatusText.textContent = `เชื่อมต่อไม่ได้: ${err.type || 'error'}`;
         dom.peerStatusText.classList.remove('ok');
+        dom.rvPeerStatusText.textContent = `เชื่อมต่อไม่ได้: ${err.type || 'error'}`;
+        dom.rvPeerStatusText.classList.remove('ok');
       });
     } catch (_) {
       dom.peerStatusText.textContent = 'โหลด PeerJS ไม่สำเร็จ';
+      dom.rvPeerStatusText.textContent = 'โหลด PeerJS ไม่สำเร็จ';
     }
   }
 
@@ -1950,6 +2260,7 @@
       if (conn.open) conn.send(payload);
     } else {
       state.remoteConns.forEach((c) => { if (c.open) c.send(payload); });
+      state.reviewerConns.forEach((_, c) => { if (c.open) c.send(payload); });
     }
   }
 
@@ -1985,7 +2296,7 @@
   }
 
   function scheduleRemotePreview(displayId) {
-    if (!state.remoteConns.size) return;
+    if (!state.remoteConns.size && !state.reviewerConns.size) return;
     const prev = previewTimers.get(displayId);
     if (prev) clearTimeout(prev);
     previewTimers.set(displayId, setTimeout(() => {
@@ -1995,7 +2306,7 @@
   }
 
   async function sendRemotePreview(displayId, targetConn) {
-    if (!state.remoteConns.size && !targetConn) return;
+    if (!state.remoteConns.size && !state.reviewerConns.size && !targetConn) return;
     const d = getDisplayById(displayId) || getActiveDisplay();
     if (!d) return;
     const deck = getDeckById(d.deckId);
@@ -2060,12 +2371,14 @@
       black: d.black,
       hasVideo,
       videoPlaying: hasVideo && !!d.videoPlaying,
+      strokes: deck ? (state.strokes[strokeKey(d)] || []) : [],
       note
     };
     if (targetConn) {
       if (targetConn.open) targetConn.send(msg);
     } else {
       state.remoteConns.forEach((c) => { if (c.open) c.send(msg); });
+      state.reviewerConns.forEach((_, c) => { if (c.open) c.send(msg); });
     }
   }
 
@@ -2924,6 +3237,352 @@
     window.addEventListener('orientationchange', onRmResize);
   }
 
+  // ================= TEACHER / REVIEWER CLIENT APP (READ-ONLY SLIDES + MULTI-USER PEN) =================
+  function ensureReviewerScreen(id) {
+    const rv = state.reviewerClient;
+    if (!rv.screens[id]) {
+      rv.screens[id] = { dataUrl: null, page: 0, total: 0, strokes: [] };
+    }
+    return rv.screens[id];
+  }
+
+  function renderReviewerDisplayTabs() {
+    const rv = state.reviewerClient;
+    dom.rvDisplayTabs.innerHTML = '';
+    (rv.displays || ['A', 'B']).forEach((id) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `rm-target-btn${rv.viewDisplay === id ? ' active' : ''}`;
+      b.textContent = `จอ ${id}`;
+      b.addEventListener('click', () => {
+        // Strictly local view switch — NEVER changes the presenter's display!
+        rv.viewDisplay = id;
+        rv.localDraft = null;
+        renderReviewerDisplayTabs();
+        renderReviewerStage();
+      });
+      dom.rvDisplayTabs.appendChild(b);
+    });
+  }
+
+  function renderReviewerClientUsers() {
+    const rv = state.reviewerClient;
+    dom.rvUsersBar.innerHTML = (rv.users || []).map((u) => (
+      `<span class="rv-user-pill"><span class="rv-dot" style="background:${escapeHtml(u.color)}"></span>${escapeHtml(u.name)}</span>`
+    )).join('');
+  }
+
+  function getReviewerImageRect() {
+    const w = Math.max(1, dom.rvStageWrap.clientWidth);
+    const h = Math.max(1, dom.rvStageWrap.clientHeight);
+    if (!dom.rvSlideImg.classList.contains('hidden') && dom.rvSlideImg.naturalWidth > 0) {
+      return computeRect(w, h, dom.rvSlideImg.naturalWidth, dom.rvSlideImg.naturalHeight, 1, 0, 0);
+    }
+    return { left: 0, top: 0, drawW: w, drawH: h };
+  }
+
+  function drawReviewerCanvas() {
+    if (dom.reviewerApp.classList.contains('hidden')) return;
+    const rv = state.reviewerClient;
+    const scr = ensureReviewerScreen(rv.viewDisplay);
+    const w = Math.max(1, dom.rvStageWrap.clientWidth);
+    const h = Math.max(1, dom.rvStageWrap.clientHeight);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cw = Math.round(w * dpr);
+    const ch = Math.round(h * dpr);
+    if (dom.rvDrawCanvas.width !== cw || dom.rvDrawCanvas.height !== ch) {
+      dom.rvDrawCanvas.width = cw;
+      dom.rvDrawCanvas.height = ch;
+    }
+    const ctx = dom.rvDrawCanvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const rect = getReviewerImageRect();
+    const list = [...(scr.strokes || [])];
+    if (rv.localDraft && rv.localDraft.displayId === rv.viewDisplay) {
+      const idx = list.findIndex((st) => st.id === rv.localDraft.id);
+      if (idx >= 0) list[idx] = rv.localDraft;
+      else list.push(rv.localDraft);
+    }
+    drawStrokesList(ctx, rect, list);
+  }
+
+  function renderReviewerStage() {
+    const rv = state.reviewerClient;
+    const scr = ensureReviewerScreen(rv.viewDisplay);
+    dom.rvSlideMeta.textContent = `จอ ${rv.viewDisplay} · ${scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0'} · ผู้นำเสนอคุมสไลด์`;
+
+    if (scr.dataUrl) {
+      dom.rvSlideImg.onload = () => drawReviewerCanvas();
+      dom.rvSlideImg.classList.remove('hidden');
+      dom.rvSlideEmpty.classList.add('hidden');
+      if (dom.rvSlideImg.src !== scr.dataUrl) dom.rvSlideImg.src = scr.dataUrl;
+      if (dom.rvSlideImg.complete && dom.rvSlideImg.naturalWidth > 0) drawReviewerCanvas();
+    } else {
+      dom.rvSlideImg.classList.add('hidden');
+      dom.rvSlideImg.removeAttribute('src');
+      dom.rvSlideEmpty.classList.remove('hidden');
+      drawReviewerCanvas();
+    }
+  }
+
+  function enterReviewerMode(prefillCode) {
+    dom.desktopApp.classList.add('hidden');
+    dom.remoteApp.classList.add('hidden');
+    dom.reviewerApp.classList.remove('hidden');
+    document.documentElement.classList.add('mode-remote-html');
+    document.body.classList.add('mode-remote');
+
+    renderReviewerDisplayTabs();
+    renderReviewerStage();
+
+    if (prefillCode) {
+      dom.rvJoinInput.value = prefillCode.toUpperCase();
+    }
+    dom.rvJoinBox.classList.remove('hidden');
+    dom.rvNameInput.focus();
+  }
+
+  async function connectReviewerClient(code, teacherName) {
+    const room = (code || '').trim().toUpperCase();
+    if (room.length < 4) {
+      dom.rvJoinError.textContent = 'กรุณากรอกรหัสห้องให้ครบ';
+      return;
+    }
+    const rv = state.reviewerClient;
+    rv.lastRoom = room;
+    dom.rvJoinError.textContent = '';
+    dom.rvStatus.textContent = 'กำลังเชื่อมต่อ...';
+    dom.rvStatus.classList.remove('ok');
+    dom.rvReconnectBtn.classList.add('hidden');
+
+    try {
+      const PeerLib = await waitForGlobal('Peer');
+      if (rv.peer) {
+        try { rv.peer.destroy(); } catch (_) {}
+      }
+      const peer = new PeerLib({ debug: 0 });
+      rv.peer = peer;
+
+      peer.on('open', () => {
+        const conn = peer.connect(`slidedeck-${room}`, {
+          reliable: true,
+          metadata: { role: 'reviewer', name: String(teacherName || '').trim() }
+        });
+        rv.conn = conn;
+
+        conn.on('open', () => {
+          dom.rvJoinBox.classList.add('hidden');
+          dom.rvStatus.textContent = `ตรวจแก้ ${room}`;
+          dom.rvStatus.classList.add('ok');
+          dom.rvReconnectBtn.classList.add('hidden');
+        });
+
+        conn.on('data', (msg) => {
+          if (!msg || !msg.type) return;
+          if (msg.type === 'REVIEWER_WELCOME') {
+            rv.me = msg.me || null;
+            rv.displays = msg.displays && msg.displays.length ? msg.displays : ['A', 'B'];
+            if (!rv.displays.includes(rv.viewDisplay)) rv.viewDisplay = rv.displays[0];
+            rv.users = msg.users || [];
+            if (rv.me) {
+              dom.rvMyColorDot.style.background = rv.me.color;
+              dom.rvMyNameText.textContent = rv.me.name;
+              dom.rvMyBadge.classList.remove('hidden');
+            }
+            renderReviewerDisplayTabs();
+            renderReviewerClientUsers();
+            renderReviewerStage();
+          } else if (msg.type === 'REVIEWER_USERS') {
+            rv.users = msg.users || [];
+            renderReviewerClientUsers();
+          } else if (msg.type === 'META') {
+            rv.displays = msg.displays && msg.displays.length ? msg.displays : ['A', 'B'];
+            if (!rv.displays.includes(rv.viewDisplay)) rv.viewDisplay = rv.displays[0];
+            renderReviewerDisplayTabs();
+            renderReviewerStage();
+          } else if (msg.type === 'PREVIEW') {
+            const id = msg.displayId || rv.displays[0] || 'A';
+            const scr = ensureReviewerScreen(id);
+            const pageChanged = scr.page !== (msg.page || 0);
+            scr.dataUrl = msg.dataUrl || null;
+            scr.page = msg.page || 0;
+            scr.total = msg.total || 0;
+            if (Array.isArray(msg.strokes)) scr.strokes = msg.strokes;
+            if (pageChanged && rv.localDraft && rv.localDraft.displayId === id) {
+              rv.localDraft = null;
+            }
+            if (id === rv.viewDisplay) renderReviewerStage();
+          } else if (msg.type === 'STROKES_SYNC') {
+            const id = msg.displayId || rv.displays[0] || 'A';
+            const scr = ensureReviewerScreen(id);
+            scr.strokes = Array.isArray(msg.strokes) ? msg.strokes : [];
+            if (id === rv.viewDisplay) drawReviewerCanvas();
+          }
+        });
+
+        conn.on('close', () => {
+          dom.rvStatus.textContent = 'การเชื่อมต่อหลุด';
+          dom.rvStatus.classList.remove('ok');
+          dom.rvReconnectBtn.classList.remove('hidden');
+        });
+      });
+
+      peer.on('error', () => {
+        dom.rvJoinError.textContent = 'เชื่อมต่อห้องไม่ได้ — ตรวจสอบรหัสห้องและอินเทอร์เน็ต';
+        dom.rvStatus.textContent = 'เชื่อมต่อไม่สำเร็จ';
+        dom.rvStatus.classList.remove('ok');
+        dom.rvReconnectBtn.classList.remove('hidden');
+      });
+    } catch (_) {
+      dom.rvJoinError.textContent = 'โหลดระบบเชื่อมต่อไม่สำเร็จ';
+    }
+  }
+
+  function bindReviewerControls() {
+    const sendRv = (msg) => {
+      const c = state.reviewerClient.conn;
+      if (c && c.open) c.send(msg);
+    };
+
+    dom.rvJoinBtn.addEventListener('click', () => connectReviewerClient(dom.rvJoinInput.value, dom.rvNameInput.value));
+    dom.rvJoinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') connectReviewerClient(dom.rvJoinInput.value, dom.rvNameInput.value);
+    });
+    dom.rvNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') connectReviewerClient(dom.rvJoinInput.value, dom.rvNameInput.value);
+    });
+    dom.rvReconnectBtn.addEventListener('click', () => {
+      const code = state.reviewerClient.lastRoom || dom.rvJoinInput.value;
+      if (code) connectReviewerClient(code, dom.rvNameInput.value);
+      else dom.rvJoinBox.classList.remove('hidden');
+    });
+
+    dom.rvToolPen.addEventListener('click', () => {
+      state.reviewerClient.tool = 'pen';
+      dom.rvToolPen.classList.add('active');
+      dom.rvToolHigh.classList.remove('active');
+    });
+    dom.rvToolHigh.addEventListener('click', () => {
+      state.reviewerClient.tool = 'highlighter';
+      dom.rvToolHigh.classList.add('active');
+      dom.rvToolPen.classList.remove('active');
+    });
+
+    document.querySelectorAll('.rv-size-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.reviewerClient.width = parseFloat(btn.dataset.rvSize || '0.0055');
+        document.querySelectorAll('.rv-size-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    dom.rvUndoBtn.addEventListener('click', () => {
+      navigator.vibrate?.(10);
+      sendRv({ type: 'RV_UNDO', displayId: state.reviewerClient.viewDisplay });
+    });
+    dom.rvClearMineBtn.addEventListener('click', () => {
+      navigator.vibrate?.(12);
+      sendRv({ type: 'RV_CLEAR_MINE', displayId: state.reviewerClient.viewDisplay });
+    });
+
+    // Live pen drawing directly on the slide (read-only slide, no swipe navigation!)
+    let activePointerId = null;
+    let cachedBox = null;
+    let cachedRect = null;
+    let lastSendTs = 0;
+
+    dom.rvDrawCanvas.addEventListener('pointerdown', (e) => {
+      const rv = state.reviewerClient;
+      if (!rv.me || !rv.conn || !rv.conn.open) return;
+      e.preventDefault();
+      activePointerId = e.pointerId;
+      cachedBox = dom.rvStageWrap.getBoundingClientRect();
+      cachedRect = getReviewerImageRect();
+      dom.rvDrawCanvas.setPointerCapture?.(e.pointerId);
+
+      const x = clamp((e.clientX - cachedBox.left - cachedRect.left) / Math.max(1, cachedRect.drawW), 0, 1);
+      const y = clamp((e.clientY - cachedBox.top - cachedRect.top) / Math.max(1, cachedRect.drawH), 0, 1);
+      const isHigh = rv.tool === 'highlighter';
+      rv.localDraft = {
+        id: `${rv.me.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        displayId: rv.viewDisplay,
+        authorId: rv.me.id,
+        authorName: rv.me.name,
+        isReviewer: true,
+        color: rv.me.color,
+        width: isHigh ? rv.width * 2.8 : rv.width,
+        alpha: isHigh ? 0.34 : 1,
+        points: [{ x, y }]
+      };
+      drawReviewerCanvas();
+    });
+
+    dom.rvDrawCanvas.addEventListener('pointermove', (e) => {
+      const rv = state.reviewerClient;
+      if (activePointerId !== e.pointerId || !rv.localDraft) return;
+      e.preventDefault();
+      const box = cachedBox || dom.rvStageWrap.getBoundingClientRect();
+      const rect = cachedRect || getReviewerImageRect();
+      const x = clamp((e.clientX - box.left - rect.left) / Math.max(1, rect.drawW), 0, 1);
+      const y = clamp((e.clientY - box.top - rect.top) / Math.max(1, rect.drawH), 0, 1);
+      const pts = rv.localDraft.points;
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(x - last.x, y - last.y) > 0.0025) {
+        pts.push({ x, y });
+        drawReviewerCanvas();
+        const now = performance.now();
+        if (now - lastSendTs > 55 && pts.length >= 2) {
+          lastSendTs = now;
+          sendRv({
+            type: 'RV_STROKE_UPDATE',
+            displayId: rv.localDraft.displayId,
+            strokeId: rv.localDraft.id,
+            width: rv.localDraft.width,
+            alpha: rv.localDraft.alpha,
+            points: pts
+          });
+        }
+      }
+    });
+
+    const finishRvStroke = (e) => {
+      const rv = state.reviewerClient;
+      if (activePointerId !== e.pointerId) return;
+      activePointerId = null;
+      cachedBox = null;
+      cachedRect = null;
+      if (rv.localDraft) {
+        const draft = rv.localDraft;
+        rv.localDraft = null;
+        if (draft.points.length >= 2) {
+          sendRv({
+            type: 'RV_STROKE_DONE',
+            displayId: draft.displayId,
+            strokeId: draft.id,
+            width: draft.width,
+            alpha: draft.alpha,
+            points: draft.points
+          });
+        } else {
+          drawReviewerCanvas();
+        }
+      }
+    };
+    dom.rvDrawCanvas.addEventListener('pointerup', finishRvStroke);
+    dom.rvDrawCanvas.addEventListener('pointercancel', finishRvStroke);
+
+    let rvResizeTimer = null;
+    const onRvResize = () => {
+      if (dom.reviewerApp.classList.contains('hidden')) return;
+      clearTimeout(rvResizeTimer);
+      rvResizeTimer = setTimeout(drawReviewerCanvas, 80);
+    };
+    window.addEventListener('resize', onRvResize);
+    window.addEventListener('orientationchange', onRvResize);
+  }
+
   // ================= EVENT BINDINGS =================
   function bindDesktopEvents() {
     dom.btnAddFiles.addEventListener('click', () => dom.fileInput.click());
@@ -2932,7 +3591,7 @@
       e.target.value = '';
     });
 
-    // Drag & drop PDF files onto stage
+    // Drag & drop PDF/PPTX files onto stage
     dom.stageWrap.addEventListener('dragover', (e) => {
       e.preventDefault();
       dom.dropHint.classList.remove('hidden');
@@ -2958,10 +3617,58 @@
       dom.mobileModal.classList.remove('hidden');
     });
     dom.mobileClose.addEventListener('click', () => dom.mobileModal.classList.add('hidden'));
+
+    // Separate Teacher / Reviewer QR Modal
+    dom.btnReviewerModal.addEventListener('click', () => {
+      dom.customBaseUrl.value = getDefaultBaseUrl();
+      renderReviewerQrCode();
+      renderReviewerUsersUi();
+      ensureHostPeer();
+      dom.reviewerModal.classList.remove('hidden');
+    });
+    dom.reviewerClose.addEventListener('click', () => dom.reviewerModal.classList.add('hidden'));
+    dom.btnCopyRvUrl.addEventListener('click', async () => {
+      const url = buildReviewerUrl();
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch (_) {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showToast('คัดลอกลิงก์สำหรับอาจารย์แล้ว');
+    });
+    dom.btnOpenRvSelf.addEventListener('click', () => {
+      const url = buildReviewerUrl();
+      window.open(url, '_blank');
+    });
+    dom.btnClearAllRvStrokes.addEventListener('click', () => {
+      const d = getActiveDisplay();
+      const key = strokeKey(d);
+      if (key && state.strokes[key]) {
+        state.strokes[key] = state.strokes[key].filter((st) => !st.isReviewer);
+        scheduleActiveOverlayDraw();
+        syncProjector(d);
+        broadcastStrokesToReviewers(d);
+        showToast('ล้างเส้นวงแก้ของอาจารย์หน้านี้แล้ว');
+      }
+    });
+    dom.btnToggleReviewerStrokes.addEventListener('click', () => {
+      state.showReviewerStrokes = !state.showReviewerStrokes;
+      dom.btnToggleReviewerStrokes.textContent = state.showReviewerStrokes ? 'ซ่อนเส้นอาจารย์' : 'แสดงเส้นอาจารย์';
+      dom.btnToggleReviewerStrokes.classList.toggle('is-active', !state.showReviewerStrokes);
+      scheduleActiveOverlayDraw();
+      state.displays.forEach((d) => syncProjector(d));
+    });
+
     dom.btnApplyUrl.addEventListener('click', () => {
       const val = dom.customBaseUrl.value.trim();
       if (val) localStorage.setItem(BASE_URL_KEY, val);
       renderQrCode();
+      renderReviewerQrCode();
       showToast('อัปเดตลิงก์ QR Code แล้ว');
     });
     dom.btnCopyUrl.addEventListener('click', async () => {
@@ -3010,6 +3717,7 @@
         state.strokes[key].pop();
         scheduleActiveOverlayDraw();
         syncProjector(d);
+        broadcastStrokesToReviewers(d);
       }
     });
     dom.btnClearDraw.addEventListener('click', () => {
@@ -3017,6 +3725,7 @@
       delete state.strokes[strokeKey(d)];
       scheduleActiveOverlayDraw();
       syncProjector(d);
+      broadcastStrokesToReviewers(d);
     });
 
     dom.btnLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, false); });
@@ -3093,7 +3802,7 @@
 
     // Global keyboard shortcuts (e.code works on Thai keyboard)
     window.addEventListener('keydown', (e) => {
-      if (!dom.remoteApp.classList.contains('hidden')) return;
+      if (!dom.remoteApp.classList.contains('hidden') || !dom.reviewerApp.classList.contains('hidden')) return;
       if (e.target.closest('input, textarea, select')) return;
 
       const d = getActiveDisplay();
@@ -3107,6 +3816,7 @@
         dom.fsModal.classList.add('hidden');
         dom.sorterModal.classList.add('hidden');
         dom.mobileModal.classList.add('hidden');
+        dom.reviewerModal.classList.add('hidden');
         return;
       }
       if (e.code === 'ArrowRight' || e.code === 'Space' || e.code === 'PageDown') {
@@ -3149,7 +3859,7 @@
     bindStagePointers(dom.fsWrap, dom.fsOverlayCanvas, dom.fsBaseCanvas, () => fsRect, () => fsOrig, true);
 
     const scheduleStageResize = () => {
-      if (!dom.remoteApp.classList.contains('hidden')) return;
+      if (!dom.remoteApp.classList.contains('hidden') || !dom.reviewerApp.classList.contains('hidden')) return;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         renderMainStage();
@@ -3172,13 +3882,17 @@
     setupBroadcast();
     bindDesktopEvents();
     bindRemoteControls();
+    bindReviewerControls();
     renderDeckList();
     renderDisplayCards();
     renderSlidePlaylist();
 
     const params = new URLSearchParams(window.location.search);
+    const reviewRoom = params.get('review');
     const remoteRoom = params.get('remote');
-    if (remoteRoom) {
+    if (reviewRoom) {
+      enterReviewerMode(reviewRoom);
+    } else if (remoteRoom) {
       enterRemoteMode(remoteRoom);
     } else {
       renderMainStage();
