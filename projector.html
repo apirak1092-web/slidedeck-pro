@@ -9,6 +9,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script defer src="./pptx-engine.js"></script>
   <style>
     .zoom-badge {
       position: fixed;
@@ -36,11 +38,12 @@
 <body class="projector-body">
   <div id="stage" class="projector-stage" tabindex="0">
     <canvas id="baseCanvas" class="stage-canvas"></canvas>
+    <div id="videoLayer" class="video-layer"></div>
     <canvas id="overlayCanvas" class="stage-canvas overlay"></canvas>
 
     <div id="emptyBox" class="projector-empty">
       <div class="projector-empty-title" id="emptyTitle">จอฉายพร้อมใช้งาน</div>
-      <div class="projector-empty-sub">เปิดหรือเลือกไฟล์ PDF จากหน้าควบคุมหลัก — กด F11 หรือปุ่มเต็มจอด้านล่างเพื่อฉายเต็มหน้าจอ</div>
+      <div class="projector-empty-sub">เปิดหรือเลือกไฟล์ PDF / PPTX จากหน้าควบคุมหลัก — กด F11 หรือปุ่มเต็มจอด้านล่างเพื่อฉายเต็มหน้าจอ</div>
     </div>
 
     <div id="blackOverlay" class="screen-mask mask-black hidden"></div>
@@ -55,6 +58,7 @@
       <span id="hudPage" class="hud-info">0 / 0</span>
       <button id="hudNext" class="btn btn-dark" type="button" title="ถัดไป (→ / Space)">▶</button>
       <span class="hud-sep"></span>
+      <button id="hudVideoPlay" class="btn btn-dark hidden" type="button" title="เล่น/หยุดวิดีโอ (V)">▶ วิดีโอ</button>
       <button id="hudZoomOut" class="btn btn-dark" type="button" title="ซูมออก (-)">−</button>
       <button id="hudZoomReset" class="btn btn-dark" type="button" title="รีเซ็ต (0)">100%</button>
       <button id="hudZoomIn" class="btn btn-dark" type="button" title="ซูมเข้า (+)">+</button>
@@ -82,6 +86,7 @@
       const el = {
         stage: document.getElementById('stage'),
         base: document.getElementById('baseCanvas'),
+        videoLayer: document.getElementById('videoLayer'),
         overlay: document.getElementById('overlayCanvas'),
         emptyBox: document.getElementById('emptyBox'),
         emptyTitle: document.getElementById('emptyTitle'),
@@ -94,6 +99,7 @@
         hudPrev: document.getElementById('hudPrev'),
         hudPage: document.getElementById('hudPage'),
         hudNext: document.getElementById('hudNext'),
+        hudVideoPlay: document.getElementById('hudVideoPlay'),
         hudZoomOut: document.getElementById('hudZoomOut'),
         hudZoomReset: document.getElementById('hudZoomReset'),
         hudZoomIn: document.getElementById('hudZoomIn'),
@@ -175,7 +181,27 @@
       }
 
       function isHudEvent(e) {
-        return !!(e.target && e.target.closest && e.target.closest('#hud, #zoomBadge'));
+        return !!(e.target && e.target.closest && e.target.closest('#hud, #zoomBadge, #videoLayer'));
+      }
+
+      function isPptxDoc(doc) {
+        return !!(doc && doc.type === 'pptx');
+      }
+
+      function waitForGlobal(name, timeout = 12000) {
+        if (window[name]) return Promise.resolve(window[name]);
+        return new Promise((resolve, reject) => {
+          const started = Date.now();
+          const id = setInterval(() => {
+            if (window[name]) {
+              clearInterval(id);
+              resolve(window[name]);
+            } else if (Date.now() - started > timeout) {
+              clearInterval(id);
+              reject(new Error(`โหลด ${name} ไม่สำเร็จ`));
+            }
+          }, 80);
+        });
       }
 
       function getStageSize() {
@@ -252,12 +278,12 @@
         });
       }
 
-      async function getDeckBuffer(deckId) {
+      async function getDeckRecord(deckId) {
         const db = await openDb();
         return new Promise((resolve, reject) => {
           const tx = db.transaction(DB_STORE, 'readonly');
           const req = tx.objectStore(DB_STORE).get(deckId);
-          req.onsuccess = () => resolve(req.result ? req.result.buffer : null);
+          req.onsuccess = () => resolve(req.result || null);
           req.onerror = () => reject(req.error);
         });
       }
@@ -269,19 +295,26 @@
         if (cached?.loadingPromise) return cached.loadingPromise;
 
         const loadingPromise = (async () => {
-          const lib = await waitForPdfJs();
-          const buf = await getDeckBuffer(deckId);
-          if (!buf) return null;
-          const doc = await lib.getDocument({
-            data: buf.slice(0),
-            cMapUrl: `${PDF_CDN}cmaps/`,
-            cMapPacked: true,
-            standardFontDataUrl: `${PDF_CDN}standard_fonts/`,
-            useSystemFonts: true,
-            disableFontFace: false,
-            isEvalSupported: false,
-            enableXfa: false
-          }).promise;
+          const rec = await getDeckRecord(deckId);
+          if (!rec || !rec.buffer) return null;
+          let doc;
+          if (rec.type === 'pptx' || /\.pptx$/i.test(rec.name || '')) {
+            await waitForGlobal('JSZip');
+            const pptxEngine = await waitForGlobal('SlideDeckPptx');
+            doc = await pptxEngine.loadPptx(rec.buffer.slice(0));
+          } else {
+            const lib = await waitForPdfJs();
+            doc = await lib.getDocument({
+              data: rec.buffer.slice(0),
+              cMapUrl: `${PDF_CDN}cmaps/`,
+              cMapPacked: true,
+              standardFontDataUrl: `${PDF_CDN}standard_fonts/`,
+              useSystemFonts: true,
+              disableFontFace: false,
+              isEvalSupported: false,
+              enableXfa: false
+            }).promise;
+          }
           pdfCache.set(deckId, { doc, loadingPromise: null });
           return doc;
         })();
@@ -394,6 +427,7 @@
         } else {
           el.base.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
         }
+        positionProjectorVideos(lastRect);
       }
 
       function ensureBaseSize(bw, bh) {
@@ -580,6 +614,137 @@
         return hasLiveTrail;
       }
 
+      // ================= EMBEDDED PPTX VIDEO OVERLAYS =================
+      let suppressVideoSync = false;
+
+      function clearProjectorVideos() {
+        el.videoLayer.querySelectorAll('video').forEach((v) => {
+          try { v.pause(); } catch (_) {}
+        });
+        el.videoLayer.innerHTML = '';
+        delete el.videoLayer.dataset.slideKey;
+        el.hudVideoPlay.classList.add('hidden');
+      }
+
+      function updateProjectorVideoHud() {
+        const vid = el.videoLayer.querySelector('video');
+        el.hudVideoPlay.classList.toggle('hidden', !vid);
+        if (vid) {
+          const playing = !vid.paused && !vid.ended;
+          el.hudVideoPlay.textContent = playing ? '⏸ หยุดวิดีโอ' : '▶ วิดีโอ';
+          el.hudVideoPlay.classList.toggle('is-active', playing);
+        }
+      }
+
+      function positionProjectorVideos(rect) {
+        if (!rect) return;
+        el.videoLayer.querySelectorAll('video.slide-video').forEach((vEl) => {
+          const nx = parseFloat(vEl.dataset.nx || '0');
+          const ny = parseFloat(vEl.dataset.ny || '0');
+          const nw = parseFloat(vEl.dataset.nw || '0.5');
+          const nh = parseFloat(vEl.dataset.nh || '0.5');
+          vEl.style.left = `${rect.left + nx * rect.drawW}px`;
+          vEl.style.top = `${rect.top + ny * rect.drawH}px`;
+          vEl.style.width = `${Math.max(20, nw * rect.drawW)}px`;
+          vEl.style.height = `${Math.max(20, nh * rect.drawH)}px`;
+        });
+      }
+
+      function syncProjectorVideos(doc, deckId, pageNum, rect) {
+        const videos = (doc && isPptxDoc(doc) && rect) ? doc.getSlideVideos(pageNum) : [];
+        const slideKey = videos.length ? `${deckId}:${pageNum}` : '';
+        if (!videos.length) {
+          clearProjectorVideos();
+          return;
+        }
+        if (el.videoLayer.dataset.slideKey === slideKey) {
+          positionProjectorVideos(rect);
+          updateProjectorVideoHud();
+          return;
+        }
+
+        clearProjectorVideos();
+        el.videoLayer.dataset.slideKey = slideKey;
+
+        videos.forEach((v, idx) => {
+          const vid = document.createElement('video');
+          vid.className = 'slide-video';
+          vid.src = v.src;
+          if (v.posterUrl) vid.poster = v.posterUrl;
+          vid.controls = true;
+          vid.playsInline = true;
+          vid.preload = 'metadata';
+          vid.dataset.videoIndex = String(idx);
+          vid.dataset.nx = String(v.nx);
+          vid.dataset.ny = String(v.ny);
+          vid.dataset.nw = String(v.nw);
+          vid.dataset.nh = String(v.nh);
+
+          const emit = (playing) => {
+            updateProjectorVideoHud();
+            if (suppressVideoSync) return;
+            sendAction('VIDEO_SYNC', {
+              deckId: state.deckId,
+              page: state.page,
+              videoIndex: idx,
+              playing,
+              currentTime: vid.currentTime || 0,
+              muted: !!vid.muted
+            });
+          };
+          vid.addEventListener('play', () => emit(true));
+          vid.addEventListener('pause', () => emit(false));
+          vid.addEventListener('ended', () => emit(false));
+          vid.addEventListener('seeked', () => emit(!vid.paused));
+          vid.addEventListener('volumechange', () => emit(!vid.paused));
+
+          el.videoLayer.appendChild(vid);
+        });
+
+        positionProjectorVideos(rect);
+        updateProjectorVideoHud();
+      }
+
+      function applyIncomingVideoSync(msg) {
+        const vid = el.videoLayer.querySelector(`video[data-video-index="${msg.videoIndex || 0}"]`) || el.videoLayer.querySelector('video');
+        if (!vid) return;
+        suppressVideoSync = true;
+        try {
+          if (typeof msg.currentTime === 'number' && Math.abs((vid.currentTime || 0) - msg.currentTime) > 0.35) {
+            vid.currentTime = msg.currentTime;
+          }
+          if (typeof msg.muted === 'boolean') vid.muted = msg.muted;
+          if (msg.playing) {
+            const p = vid.play();
+            if (p && p.catch) {
+              p.catch(() => {
+                vid.muted = true;
+                vid.play().catch(() => {});
+                showToast('เบราว์เซอร์บล็อกเสียงอัตโนมัติ — เล่นแบบปิดเสียง (กดเปิดเสียงที่วิดีโอได้)');
+              });
+            }
+          } else {
+            vid.pause();
+          }
+        } finally {
+          setTimeout(() => {
+            suppressVideoSync = false;
+            updateProjectorVideoHud();
+          }, 80);
+        }
+      }
+
+      function toggleProjectorVideo() {
+        const vid = el.videoLayer.querySelector('video');
+        if (!vid) return;
+        if (vid.paused || vid.ended) {
+          const p = vid.play();
+          if (p && p.catch) p.catch(() => { vid.muted = true; vid.play().catch(() => {}); });
+        } else {
+          vid.pause();
+        }
+      }
+
       async function cancelActiveRender() {
         if (!activeRender) return;
         const cur = activeRender;
@@ -593,6 +758,7 @@
         if (!state.deckId || state.total < 1) {
           cancelActiveRender();
           queuedRender = null;
+          clearProjectorVideos();
           el.emptyBox.classList.remove('hidden');
           resetBaseTransform();
           const bctx = el.base.getContext('2d', { alpha: false });
@@ -625,11 +791,15 @@
               lastStageW = stageW;
               lastStageH = stageH;
               blitFullSlideToStage(cached.entry.canvas, stageW, stageH, effDpr, rect, true);
+              const cachedDoc = pdfCache.get(state.deckId)?.doc || null;
+              syncProjectorVideos(cachedDoc, state.deckId, state.page, rect);
               schedulePrefetch();
               return;
             } else if (paintedSlideKey !== `${state.deckId}:${state.page}` || !forceCrisp) {
               lastOrig = { w: cached.entry.origW, h: cached.entry.origH };
               blitFullSlideToStage(cached.entry.canvas, stageW, stageH, effDpr, rect, false);
+              const cachedDoc = pdfCache.get(state.deckId)?.doc || null;
+              syncProjectorVideos(cachedDoc, state.deckId, state.page, rect);
             }
           }
         }
@@ -675,6 +845,54 @@
           if (!doc || myGen !== renderSeq || queuedRender) return;
 
           const pageNum = clamp(targetPage, 1, doc.numPages);
+
+          // ---- PPTX RENDER PATH ----
+          if (isPptxDoc(doc)) {
+            const origW = doc.slideWidth || 1280;
+            const origH = doc.slideHeight || 720;
+            lastOrig = { w: origW, h: origH };
+            const rect = computeRect(stageW, stageH, origW, origH, targetZoom, targetPanX, targetPanY);
+            const effDpr = computeTargetDpr(stageW, stageH);
+            const rw = Math.max(1, Math.round(rect.drawW * effDpr));
+            const rh = Math.max(1, Math.round(rect.drawH * effDpr));
+
+            const slideCanvas = document.createElement('canvas');
+            slideCanvas.width = rw;
+            slideCanvas.height = rh;
+            const sctx = slideCanvas.getContext('2d', { alpha: false });
+            doc.renderSlideToCanvas(pageNum, sctx, rw, rh);
+
+            if (rect.zoom === 1) {
+              putSlideCache(cacheKeyFor(targetDeckId, pageNum, rw, rh), {
+                canvas: slideCanvas,
+                w: rw,
+                h: rh,
+                deckId: targetDeckId,
+                page: pageNum,
+                origW,
+                origH
+              });
+            }
+
+            if (myGen === renderSeq && !queuedRender && state.deckId === targetDeckId && state.page === targetPage) {
+              lastStageW = stageW;
+              lastStageH = stageH;
+              await new Promise((resolve) => requestAnimationFrame(() => {
+                if (myGen === renderSeq) {
+                  blitFullSlideToStage(slideCanvas, stageW, stageH, effDpr, rect, true);
+                  syncProjectorVideos(doc, targetDeckId, pageNum, rect);
+                }
+                if (rect.zoom !== 1) { slideCanvas.width = 0; slideCanvas.height = 0; }
+                resolve();
+              }));
+            } else if (rect.zoom !== 1) {
+              slideCanvas.width = 0;
+              slideCanvas.height = 0;
+            }
+            return;
+          }
+
+          clearProjectorVideos();
           const page = await doc.getPage(pageNum);
           if (myGen !== renderSeq || queuedRender) return;
 
@@ -838,7 +1056,7 @@
 
         let doc;
         try { doc = await getPdfDoc(deckId); } catch (_) { return; }
-        if (!doc) return;
+        if (!doc || isPptxDoc(doc)) return;
 
         for (const pageNum of candidates) {
           if (activeRender || queuedRender || state.deckId !== deckId || Math.abs(state.zoom - 1) >= 0.01) return;
@@ -1009,6 +1227,7 @@
 
       bindHudBtn(el.hudPrev, () => stepSlide(-1));
       bindHudBtn(el.hudNext, () => stepSlide(1));
+      bindHudBtn(el.hudVideoPlay, () => toggleProjectorVideo());
       bindHudBtn(el.hudZoomOut, () => setZoomAt(state.zoom - 0.25));
       bindHudBtn(el.hudZoomReset, () => setZoomAt(1));
       bindHudBtn(el.hudZoomIn, () => setZoomAt(state.zoom + 0.25));
@@ -1033,6 +1252,9 @@
         } else if (code === 'ArrowLeft' || code === 'ArrowUp' || code === 'PageUp' || code === 'Backspace') {
           e.preventDefault();
           stepSlide(-1);
+        } else if (code === 'KeyV') {
+          e.preventDefault();
+          toggleProjectorVideo();
         } else if (code === 'KeyL') {
           e.preventDefault();
           sendAction('TOGGLE_LOCK');
@@ -1232,6 +1454,8 @@
               laserTrail.length = 0;
             }
             scheduleOverlayDraw();
+          } else if (msg.type === 'VIDEO_SYNC' && msg.displayId === displayId) {
+            applyIncomingVideoSync(msg);
           }
         };
 

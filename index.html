@@ -9,8 +9,10 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <script defer src="./pptx-engine.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -23,8 +25,8 @@
       </div>
 
       <div class="topbar-actions">
-        <input id="fileInput" type="file" accept="application/pdf" multiple hidden />
-        <button id="btnAddFiles" class="btn btn-primary" type="button">+ เพิ่มไฟล์ PDF</button>
+        <input id="fileInput" type="file" accept="application/pdf,.pdf,.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" multiple hidden />
+        <button id="btnAddFiles" class="btn btn-primary" type="button">+ เพิ่มไฟล์ PDF / PPTX</button>
         <button id="btnDetectScreens" class="btn" type="button" title="ตรวจจับจอจริงด้วย Window Management API">ตรวจจับจอจริง</button>
         <button id="btnWakeLock" class="btn" type="button" title="ป้องกันหน้าจอดับ">กันจอดับ</button>
         <button id="btnSlideSorter" class="btn" type="button" title="ภาพรวมสไลด์ (G)">ภาพรวม</button>
@@ -38,11 +40,11 @@
       <aside class="panel panel-left">
         <section class="panel-section">
           <div class="section-head">
-            <span>คลังไฟล์ PDF</span>
+            <span>คลังไฟล์ PDF / PPTX</span>
             <span id="deckCount" class="badge">0</span>
           </div>
           <div id="deckList" class="deck-list">
-            <div class="muted-empty">ยังไม่มีไฟล์ — กด “+ เพิ่มไฟล์ PDF” หรือลากไฟล์มาวางบนพื้นที่สไลด์</div>
+            <div class="muted-empty">ยังไม่มีไฟล์ — กด “+ เพิ่มไฟล์ PDF / PPTX” หรือลากไฟล์มาวางบนพื้นที่สไลด์</div>
           </div>
         </section>
 
@@ -51,7 +53,7 @@
             <span id="slideListTitle">รายการสไลด์</span>
           </div>
           <div id="slideList" class="slide-list">
-            <div class="muted-empty">เลือกไฟล์ PDF เพื่อดูรายการหน้า</div>
+            <div class="muted-empty">เลือกไฟล์ PDF หรือ PPTX เพื่อดูรายการหน้า</div>
           </div>
         </section>
       </aside>
@@ -71,14 +73,15 @@
 
         <div id="stageWrap" class="stage-wrap" tabindex="0">
           <canvas id="baseCanvas" class="stage-canvas"></canvas>
+          <div id="stageVideoLayer" class="video-layer"></div>
           <canvas id="overlayCanvas" class="stage-canvas overlay"></canvas>
 
           <div id="emptyStage" class="empty-stage">
             <div class="empty-box">
-              <div class="empty-icon">PDF</div>
-              <div class="empty-title">ลากไฟล์ PDF มาวางที่นี่</div>
-              <div class="empty-sub">รองรับเปิดหลายไฟล์พร้อมกัน แยกไฟล์อิสระต่อจอ A / B / C — ไฟล์อยู่ในเครื่องคุณ 100%</div>
-              <button class="btn btn-primary" type="button" onclick="document.getElementById('fileInput').click()">เลือกไฟล์ PDF</button>
+              <div class="empty-icon">PPTX</div>
+              <div class="empty-title">ลากไฟล์ PDF หรือ PPTX มาวางที่นี่</div>
+              <div class="empty-sub">รองรับเปิดหลายไฟล์พร้อมกัน เล่นวิดีโอในไฟล์ PPTX ได้ทันที แยกไฟล์อิสระต่อจอ A / B / C — ไฟล์อยู่ในเครื่องคุณ 100%</div>
+              <button class="btn btn-primary" type="button" onclick="document.getElementById('fileInput').click()">เลือกไฟล์ PDF / PPTX</button>
             </div>
           </div>
           <div id="dropHint" class="drop-hint hidden">ปล่อยไฟล์เพื่อเพิ่มเข้าคลัง</div>
@@ -102,6 +105,7 @@
           <div class="tool-divider"></div>
 
           <div class="tool-group">
+            <button id="btnVideoPlay" class="btn btn-primary hidden" type="button" title="เล่น/หยุดวิดีโอในสไลด์ (V)">▶ เล่นวิดีโอ</button>
             <button id="btnLaser" class="btn" type="button" title="เลเซอร์ (P)">เลเซอร์</button>
             <select id="desktopLaserStyle" class="select select-xs hidden" title="รูปแบบเลเซอร์">
               <option value="dot">จุดเลเซอร์</option>
@@ -171,6 +175,7 @@
   <div id="fsModal" class="fs-modal hidden" tabindex="0">
     <div id="fsWrap" class="fs-wrap">
       <canvas id="fsBaseCanvas" class="stage-canvas"></canvas>
+      <div id="fsVideoLayer" class="video-layer"></div>
       <canvas id="fsOverlayCanvas" class="stage-canvas overlay"></canvas>
       <div id="fsBlackMask" class="screen-mask mask-black hidden"></div>
       <div id="fsWhiteMask" class="screen-mask mask-white hidden"></div>
@@ -180,6 +185,7 @@
       <span id="fsPageInfo" class="hud-info">0 / 0</span>
       <button id="fsNext" class="btn btn-dark" type="button">▶</button>
       <span class="hud-sep"></span>
+      <button id="fsVideoPlay" class="btn btn-dark hidden" type="button">▶ วิดีโอ</button>
       <button id="fsZoomOut" class="btn btn-dark" type="button">−</button>
       <button id="fsZoomReset" class="btn btn-dark" type="button">100%</button>
       <button id="fsZoomIn" class="btn btn-dark" type="button">+</button>
