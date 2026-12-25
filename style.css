@@ -1137,7 +1137,10 @@ body.mode-remote {
   font-size: 12px;
 }
 
-/* Reviewer Mobile/Tablet App */
+/* Reviewer Mobile/Tablet Note App */
+.reviewer-app {
+  --rv-color: #2563eb;
+}
 .rv-my-badge {
   display: inline-flex;
   align-items: center;
@@ -1145,10 +1148,10 @@ body.mode-remote {
   padding: 3px 9px;
   border-radius: 999px;
   background: var(--surface-alt);
-  border: 1px solid var(--border-strong);
+  border: 1.5px solid var(--rv-color);
   font-size: 11px;
   font-weight: 700;
-  max-width: 130px;
+  max-width: 132px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1172,25 +1175,44 @@ body.mode-remote {
   flex-shrink: 0;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 6px 10px;
+  padding: 5px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
 }
+.rv-info-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.rv-info-left::-webkit-scrollbar { display: none; }
 .rv-slide-meta {
   font-size: 11px;
   font-weight: 700;
   color: var(--text-muted);
   white-space: nowrap;
 }
+.rv-zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.rv-zoom-pct {
+  min-width: 44px;
+}
 .rv-stage-wrap {
   position: relative;
   flex: 1;
   min-height: 0;
-  margin: 8px 10px;
-  background: #ffffff;
+  margin: 6px 8px;
+  background-color: #eef0f4;
+  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+  background-size: 16px 16px;
   border: 1.5px solid var(--border-strong);
   border-radius: 12px;
   overflow: hidden;
@@ -1201,6 +1223,9 @@ body.mode-remote {
   user-select: none;
   -webkit-user-select: none;
 }
+.rv-stage-wrap.tool-hand { cursor: grab; }
+.rv-stage-wrap.tool-hand.is-panning { cursor: grabbing; }
+.rv-stage-wrap.tool-eraser { cursor: cell; }
 .rv-slide-img {
   position: absolute;
   inset: 0;
@@ -1211,6 +1236,9 @@ body.mode-remote {
   pointer-events: none;
   user-select: none;
   -webkit-user-drag: none;
+  transform-origin: center center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   z-index: 1;
 }
 .rv-draw-canvas {
@@ -1222,35 +1250,122 @@ body.mode-remote {
   cursor: crosshair;
   z-index: 2;
 }
-.rv-bottom {
+.rv-stage-wrap.tool-hand .rv-draw-canvas { cursor: grab; }
+.rv-stage-wrap.tool-hand.is-panning .rv-draw-canvas { cursor: grabbing; }
+.rv-hint-pill {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(17, 17, 17, 0.74);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 3px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Note-App Floating/Docked Bottom Toolbar */
+.rv-dock {
   flex-shrink: 0;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 8px 10px 10px;
+  padding: 7px 8px 9px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.05);
 }
-.rv-tool-row {
+.rv-tools-scroll {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(46px, 1fr));
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.rv-tools-scroll::-webkit-scrollbar { display: none; }
+.rv-tool-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 46px;
+  padding: 4px 2px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s, transform 0.1s;
+}
+.rv-tool-btn svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.rv-tool-btn:active { transform: scale(0.96); }
+.rv-tool-btn.active {
+  background: var(--rv-color);
+  border-color: var(--rv-color);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+.rv-sub-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
-.rv-seg {
+.rv-size-group {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
-.rv-action-row {
+.rv-size-dot {
+  width: 30px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
 }
-.rv-act-btn {
-  height: 42px;
-  font-weight: 700;
-  border-radius: 10px;
+.rv-size-dot i {
+  display: block;
+  width: var(--sz, 8px);
+  height: var(--sz, 8px);
+  border-radius: 999px;
+  background: var(--rv-color);
+}
+.rv-size-dot.active {
+  border-color: var(--rv-color);
+  background: #f1f5f9;
+  box-shadow: inset 0 0 0 1px var(--rv-color);
+}
+.rv-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.rv-icon-act {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.rv-danger-act:hover {
+  background: #fee2e2;
+  color: var(--danger);
+  border-color: #fca5a5;
 }
 
 /* Toast */

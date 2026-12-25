@@ -521,18 +521,67 @@
             if (!st.points || st.points.length < 2) continue;
             ctx.save();
             ctx.globalAlpha = typeof st.alpha === 'number' ? st.alpha : 1;
-            ctx.beginPath();
             ctx.strokeStyle = st.color || '#ef4444';
-            ctx.lineWidth = Math.max(1.5, (st.width || 0.004) * r.drawW);
+            const lw = Math.max(1.5, (st.width || 0.004) * r.drawW);
+            ctx.lineWidth = lw;
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
-            st.points.forEach((pt, idx) => {
-              const x = r.left + pt.x * r.drawW;
-              const y = r.top + pt.y * r.drawH;
-              if (idx === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            });
-            ctx.stroke();
+
+            const shape = st.shape || 'free';
+            const p0 = st.points[0];
+            const pEnd = st.points[st.points.length - 1];
+            const x0 = r.left + p0.x * r.drawW;
+            const y0 = r.top + p0.y * r.drawH;
+            const x1 = r.left + pEnd.x * r.drawW;
+            const y1 = r.top + pEnd.y * r.drawH;
+
+            if (shape === 'arrow') {
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.stroke();
+              const angle = Math.atan2(y1 - y0, x1 - x0);
+              const headLen = Math.max(11, lw * 3.4);
+              ctx.beginPath();
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x1 - headLen * Math.cos(angle - Math.PI / 6), y1 - headLen * Math.sin(angle - Math.PI / 6));
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x1 - headLen * Math.cos(angle + Math.PI / 6), y1 - headLen * Math.sin(angle + Math.PI / 6));
+              ctx.stroke();
+            } else if (shape === 'ellipse') {
+              const cx = (x0 + x1) / 2;
+              const cy = (y0 + y1) / 2;
+              const rx = Math.max(1, Math.abs(x1 - x0) / 2);
+              const ry = Math.max(1, Math.abs(y1 - y0) / 2);
+              ctx.beginPath();
+              ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+              ctx.stroke();
+            } else if (shape === 'rect') {
+              const rx = Math.min(x0, x1);
+              const ry = Math.min(y0, y1);
+              const rw = Math.abs(x1 - x0);
+              const rh = Math.abs(y1 - y0);
+              ctx.beginPath();
+              if (ctx.roundRect) ctx.roundRect(rx, ry, rw, rh, Math.min(6, rw * 0.15, rh * 0.15));
+              else ctx.rect(rx, ry, rw, rh);
+              ctx.stroke();
+            } else {
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              if (st.points.length === 2) {
+                ctx.lineTo(x1, y1);
+              } else {
+                for (let i = 1; i < st.points.length - 1; i++) {
+                  const xc = r.left + st.points[i].x * r.drawW;
+                  const yc = r.top + st.points[i].y * r.drawH;
+                  const xn = r.left + st.points[i + 1].x * r.drawW;
+                  const yn = r.top + st.points[i + 1].y * r.drawH;
+                  ctx.quadraticCurveTo(xc, yc, (xc + xn) / 2, (yc + yn) / 2);
+                }
+                ctx.lineTo(x1, y1);
+              }
+              ctx.stroke();
+            }
             ctx.restore();
           }
 

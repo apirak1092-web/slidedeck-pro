@@ -345,9 +345,9 @@
     </footer>
   </div>
 
-  <!-- ================= TEACHER / REVIEWER APP (READ-ONLY SLIDES + MULTI-USER PEN) ================= -->
+  <!-- ================= TEACHER / REVIEWER APP (NOTE-APP UX + LOCAL ZOOM + MULTI-USER PEN) ================= -->
   <div id="reviewerApp" class="remote-app reviewer-app hidden">
-    <header class="rm-top">
+    <header class="rm-top rv-top">
       <div class="rm-top-left">
         <span id="rvStatus" class="rm-status">โหมดอาจารย์</span>
         <button id="rvReconnectBtn" class="btn btn-xs hidden" type="button">เชื่อมใหม่</button>
@@ -361,7 +361,7 @@
     <div id="rvJoinBox" class="rm-join">
       <div class="rm-join-card">
         <div class="rm-join-title">เข้าห้องตรวจสไลด์ (สำหรับอาจารย์)</div>
-        <div class="rv-join-note">วงแก้ด้วยปากกาขึ้นบนสไลด์ผู้นำเสนอได้ทันที · ไม่สามารถเลื่อนสไลด์ของผู้นำเสนอได้</div>
+        <div class="rv-join-note">ซูมดูรายละเอียดและวงแก้ด้วยปากกา/ลูกศร/วงกลมขึ้นสไลด์ผู้นำเสนอได้ทันที · ไม่สามารถเลื่อนสไลด์ของผู้นำเสนอได้</div>
         <input id="rvNameInput" class="input rv-name-input" type="text" maxlength="24" placeholder="ชื่อของคุณ (เช่น อ.สมชาย)" />
         <input id="rvJoinInput" class="rm-join-input" type="text" maxlength="6" autocapitalize="characters" placeholder="ABC123" />
         <button id="rvJoinBtn" class="btn btn-primary rm-join-btn" type="button">เข้าร่วมวงแก้สไลด์</button>
@@ -370,31 +370,68 @@
     </div>
 
     <div class="rv-info-strip">
-      <span id="rvSlideMeta" class="rv-slide-meta">จอ A · 0 / 0 · ผู้นำเสนอคุมสไลด์</span>
-      <div id="rvUsersBar" class="rv-legend"></div>
+      <div class="rv-info-left">
+        <span id="rvSlideMeta" class="rv-slide-meta">จอ A · 0 / 0</span>
+        <div id="rvUsersBar" class="rv-legend"></div>
+      </div>
+      <div class="rv-zoom-controls" aria-label="ซูมเฉพาะเครื่องอาจารย์">
+        <button id="rvZoomOut" class="rm-mini-btn" type="button" title="ซูมออก">−</button>
+        <button id="rvZoomReset" class="rm-mini-btn rv-zoom-pct" type="button" title="รีเซ็ต 100%">100%</button>
+        <button id="rvZoomIn" class="rm-mini-btn" type="button" title="ซูมเข้า">+</button>
+      </div>
     </div>
 
     <div id="rvStageWrap" class="rv-stage-wrap">
       <img id="rvSlideImg" class="rv-slide-img hidden" alt="สไลด์สำหรับตรวจแก้" draggable="false" />
       <div id="rvSlideEmpty" class="rm-card-empty">รอภาพสไลด์จากผู้นำเสนอ...</div>
       <canvas id="rvDrawCanvas" class="rv-draw-canvas"></canvas>
+      <div id="rvHintPill" class="rv-hint-pill hidden">ถ่าง 2 นิ้วซูม/เลื่อนภาพ · แตะเพื่อวาด</div>
     </div>
 
-    <footer class="rv-bottom">
-      <div class="rv-tool-row">
-        <div class="rv-seg">
-          <button id="rvToolPen" class="rm-chip active" type="button">ปากกา</button>
-          <button id="rvToolHigh" class="rm-chip" type="button">ไฮไลท์</button>
-        </div>
-        <div class="rv-seg">
-          <button class="rm-chip rv-size-btn" data-rv-size="0.003" type="button">เล็ก</button>
-          <button class="rm-chip rv-size-btn active" data-rv-size="0.0055" type="button">กลาง</button>
-          <button class="rm-chip rv-size-btn" data-rv-size="0.009" type="button">ใหญ่</button>
-        </div>
+    <footer class="rv-dock">
+      <div class="rv-tools-scroll" role="toolbar" aria-label="เครื่องมือวาดโน้ต">
+        <button id="rvToolPen" class="rv-tool-btn active" data-rv-tool="pen" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>ปากกา</span>
+        </button>
+        <button id="rvToolHigh" class="rv-tool-btn" data-rv-tool="highlighter" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+          <span>ไฮไลท์</span>
+        </button>
+        <button id="rvToolArrow" class="rv-tool-btn" data-rv-tool="arrow" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5"/><path d="M10 5h9v9"/></svg>
+          <span>ลูกศร</span>
+        </button>
+        <button id="rvToolCircle" class="rv-tool-btn" data-rv-tool="ellipse" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg>
+          <span>วงกลม</span>
+        </button>
+        <button id="rvToolRect" class="rv-tool-btn" data-rv-tool="rect" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2"/></svg>
+          <span>กรอบ</span>
+        </button>
+        <button id="rvToolEraser" class="rv-tool-btn" data-rv-tool="eraser" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+          <span>ยางลบ</span>
+        </button>
+        <button id="rvToolHand" class="rv-tool-btn" data-rv-tool="hand" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.8-5.9-2.2L3.3 16a2 2 0 0 1 2.8-2.8L8 15"/></svg>
+          <span>เลื่อนจอ</span>
+        </button>
       </div>
-      <div class="rv-action-row">
-        <button id="rvUndoBtn" class="btn rv-act-btn" type="button">ย้อนกลับเส้นฉัน</button>
-        <button id="rvClearMineBtn" class="btn rv-act-btn" type="button">ล้างเส้นของฉัน</button>
+
+      <div class="rv-sub-bar">
+        <div class="rv-size-group" role="group" aria-label="ขนาดเส้น">
+          <button class="rv-size-dot" data-rv-size="0.0028" type="button" title="เส้นเล็ก"><i style="--sz:5px"></i></button>
+          <button class="rv-size-dot active" data-rv-size="0.0052" type="button" title="เส้นกลาง"><i style="--sz:8px"></i></button>
+          <button class="rv-size-dot" data-rv-size="0.0085" type="button" title="เส้นใหญ่"><i style="--sz:12px"></i></button>
+          <button class="rv-size-dot" data-rv-size="0.013" type="button" title="เส้นหนา"><i style="--sz:16px"></i></button>
+        </div>
+        <div class="rv-quick-actions">
+          <button id="rvUndoBtn" class="btn btn-xs rv-icon-act" type="button" title="ย้อนกลับเส้นของฉัน">↩ ย้อนกลับ</button>
+          <button id="rvRedoBtn" class="btn btn-xs rv-icon-act" type="button" title="ทำซ้ำ">↪ ทำซ้ำ</button>
+          <button id="rvClearMineBtn" class="btn btn-xs rv-icon-act rv-danger-act" type="button" title="ล้างเส้นของฉันหน้านี้">ล้างของฉัน</button>
+        </div>
       </div>
     </footer>
   </div>

@@ -148,13 +148,18 @@
     rvJoinError: $('rvJoinError'),
     rvSlideMeta: $('rvSlideMeta'),
     rvUsersBar: $('rvUsersBar'),
+    rvZoomOut: $('rvZoomOut'),
+    rvZoomReset: $('rvZoomReset'),
+    rvZoomIn: $('rvZoomIn'),
     rvStageWrap: $('rvStageWrap'),
     rvSlideImg: $('rvSlideImg'),
     rvSlideEmpty: $('rvSlideEmpty'),
     rvDrawCanvas: $('rvDrawCanvas'),
+    rvHintPill: $('rvHintPill'),
     rvToolPen: $('rvToolPen'),
     rvToolHigh: $('rvToolHigh'),
     rvUndoBtn: $('rvUndoBtn'),
+    rvRedoBtn: $('rvRedoBtn'),
     rvClearMineBtn: $('rvClearMineBtn')
   };
 
@@ -177,7 +182,7 @@
     showReviewerStrokes: true,
     screens: [],
     notes: loadNotes(),
-    strokes: {}, // key `${deckId}:${page}` -> [{ id, authorId, authorName, isReviewer, color, width, alpha, points }]
+    strokes: {}, // key `${deckId}:${page}` -> [{ id, authorId, authorName, isReviewer, shape, color, width, alpha, points }]
     laser: {}, // displayId -> { active, x, y, style, color }
     laserTrails: {}, // displayId -> [{ x, y, t, color }]
     timer: { running: false, sec: 0, iv: null },
@@ -209,8 +214,12 @@
       displays: ['A', 'B'],
       viewDisplay: 'A',
       screens: {}, // displayId -> { dataUrl, page, total, strokes }
-      tool: 'pen', // 'pen' | 'highlighter'
-      width: 0.0055,
+      tool: 'pen', // 'pen' | 'highlighter' | 'arrow' | 'ellipse' | 'rect' | 'eraser' | 'hand'
+      width: 0.0052,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      redoStack: [],
       localDraft: null
     }
   };
@@ -1243,23 +1252,73 @@
     ctx.rect(rect.left, rect.top, rect.drawW, rect.drawH);
     ctx.clip();
 
-    // Draw stroke paths first
+    // Draw stroke paths & shapes first
     for (const st of list) {
       if (!st.points || st.points.length < 2) continue;
       ctx.save();
       ctx.globalAlpha = typeof st.alpha === 'number' ? st.alpha : 1;
-      ctx.beginPath();
       ctx.strokeStyle = st.color || '#ef4444';
-      ctx.lineWidth = Math.max(1.5, (st.width || 0.004) * rect.drawW);
+      const lw = Math.max(1.5, (st.width || 0.004) * rect.drawW);
+      ctx.lineWidth = lw;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      st.points.forEach((pt, idx) => {
-        const x = rect.left + pt.x * rect.drawW;
-        const y = rect.top + pt.y * rect.drawH;
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
+
+      const shape = st.shape || 'free';
+      const p0 = st.points[0];
+      const pEnd = st.points[st.points.length - 1];
+      const x0 = rect.left + p0.x * rect.drawW;
+      const y0 = rect.top + p0.y * rect.drawH;
+      const x1 = rect.left + pEnd.x * rect.drawW;
+      const y1 = rect.top + pEnd.y * rect.drawH;
+
+      if (shape === 'arrow') {
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+        const angle = Math.atan2(y1 - y0, x1 - x0);
+        const headLen = Math.max(11, lw * 3.4);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x1 - headLen * Math.cos(angle - Math.PI / 6), y1 - headLen * Math.sin(angle - Math.PI / 6));
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x1 - headLen * Math.cos(angle + Math.PI / 6), y1 - headLen * Math.sin(angle + Math.PI / 6));
+        ctx.stroke();
+      } else if (shape === 'ellipse') {
+        const cx = (x0 + x1) / 2;
+        const cy = (y0 + y1) / 2;
+        const rx = Math.max(1, Math.abs(x1 - x0) / 2);
+        const ry = Math.max(1, Math.abs(y1 - y0) / 2);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (shape === 'rect') {
+        const rx = Math.min(x0, x1);
+        const ry = Math.min(y0, y1);
+        const rw = Math.abs(x1 - x0);
+        const rh = Math.abs(y1 - y0);
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(rx, ry, rw, rh, Math.min(6, rw * 0.15, rh * 0.15));
+        else ctx.rect(rx, ry, rw, rh);
+        ctx.stroke();
+      } else {
+        // Smooth quadratic curve interpolation for natural Note-App ink
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        if (st.points.length === 2) {
+          ctx.lineTo(x1, y1);
+        } else {
+          for (let i = 1; i < st.points.length - 1; i++) {
+            const xc = rect.left + st.points[i].x * rect.drawW;
+            const yc = rect.top + st.points[i].y * rect.drawH;
+            const xn = rect.left + st.points[i + 1].x * rect.drawW;
+            const yn = rect.top + st.points[i + 1].y * rect.drawH;
+            ctx.quadraticCurveTo(xc, yc, (xc + xn) / 2, (yc + yn) / 2);
+          }
+          ctx.lineTo(x1, y1);
+        }
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -1589,8 +1648,43 @@
     }
   }
 
+  function removeDisplay(displayId) {
+    if (state.displays.length <= 1) {
+      showToast('ต้องมีอย่างน้อย 1 หน้าจอ');
+      return;
+    }
+    const idx = state.displays.findIndex((d) => d.id === displayId);
+    if (idx === -1) return;
+    const removed = state.displays.splice(idx, 1)[0];
+
+    const win = popWins.get(displayId);
+    if (win && !win.closed) {
+      try { win.close(); } catch (_) {}
+    }
+    popWins.delete(displayId);
+    onlineProjectors.delete(displayId);
+    delete state.laser[displayId];
+    delete state.laserTrails[displayId];
+    const t = previewTimers.get(displayId);
+    if (t) { clearTimeout(t); previewTimers.delete(displayId); }
+
+    if (state.activeDisplayId === displayId) {
+      state.activeDisplayId = state.displays[0].id;
+      renderMainStage();
+      renderSlidePlaylist();
+    }
+    if (state.remoteTarget === displayId) {
+      state.remoteTarget = state.displays[0].id;
+    }
+    renderDisplayCards();
+    renderDeckList();
+    sendHostMeta();
+    showToast(`ลบ${removed.label}แล้ว`);
+  }
+
   function renderDisplayCards() {
     dom.displayCards.innerHTML = '';
+    const canRemove = state.displays.length > 1;
     state.displays.forEach((d) => {
       const deck = getDeckById(d.deckId);
       const online = onlineProjectors.has(d.id) || (popWins.get(d.id) && !popWins.get(d.id).closed);
@@ -1612,6 +1706,7 @@
           <div class="dc-controls">
             <button class="btn btn-xs dc-lock${d.locked ? ' is-active' : ''}" type="button" title="ปักหมุดค้าง">${d.locked ? 'ปลดหมุด' : 'ปักหมุด'}</button>
             <button class="btn btn-xs btn-primary dc-pop" type="button" title="เปิดหน้าต่างจอแยกอิสระ">↗ แยกจอ</button>
+            ${canRemove ? '<button class="btn-danger-icon dc-remove" type="button" title="ลดจอนี้">✕</button>' : ''}
           </div>
         </div>
         <select class="select dc-deck">${deckOptions}</select>
@@ -1641,6 +1736,10 @@
         onDisplayChanged(d, false, false);
       });
       card.querySelector('.dc-pop').addEventListener('click', () => openProjector(d));
+      card.querySelector('.dc-remove')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        removeDisplay(d.id);
+      });
       card.querySelector('.dc-prev').addEventListener('click', () => stepDisplay(d, -1));
       card.querySelector('.dc-next').addEventListener('click', () => stepDisplay(d, 1));
 
@@ -2135,13 +2234,16 @@
         x: clamp(Number(pt.x) || 0, 0, 1),
         y: clamp(Number(pt.y) || 0, 0, 1)
       }));
+      const allowedShapes = new Set(['free', 'arrow', 'ellipse', 'rect']);
+      const shape = allowedShapes.has(cmd.shape) ? cmd.shape : 'free';
       const strokeObj = {
         id: strokeId,
         authorId: user.id,
         authorName: user.name,
         isReviewer: true,
+        shape,
         color: user.color,
-        width: clamp(Number(cmd.width) || 0.0055, 0.002, 0.025),
+        width: clamp(Number(cmd.width) || 0.0052, 0.002, 0.03),
         alpha: clamp(Number(cmd.alpha) || 1, 0.2, 1),
         points: cleanPoints
       };
@@ -2152,6 +2254,16 @@
       if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
       syncProjector(d);
       broadcastStrokesToReviewers(d);
+    } else if (cmd.type === 'RV_ERASE_STROKE') {
+      const list = state.strokes[key];
+      if (!list || !cmd.strokeId) return;
+      const before = list.length;
+      state.strokes[key] = list.filter((st) => !(st.id === cmd.strokeId && st.authorId === user.id));
+      if (state.strokes[key].length !== before) {
+        if (d.id === state.activeDisplayId) scheduleActiveOverlayDraw();
+        syncProjector(d);
+        broadcastStrokesToReviewers(d);
+      }
     } else if (cmd.type === 'RV_UNDO') {
       const list = state.strokes[key];
       if (!list || !list.length) return;
@@ -3237,7 +3349,7 @@
     window.addEventListener('orientationchange', onRmResize);
   }
 
-  // ================= TEACHER / REVIEWER CLIENT APP (READ-ONLY SLIDES + MULTI-USER PEN) =================
+  // ================= TEACHER / REVIEWER CLIENT APP (NOTE-APP UX + LOCAL ZOOM + MULTI-USER PEN) =================
   function ensureReviewerScreen(id) {
     const rv = state.reviewerClient;
     if (!rv.screens[id]) {
@@ -3258,6 +3370,9 @@
         // Strictly local view switch — NEVER changes the presenter's display!
         rv.viewDisplay = id;
         rv.localDraft = null;
+        rv.zoom = 1;
+        rv.panX = 0;
+        rv.panY = 0;
         renderReviewerDisplayTabs();
         renderReviewerStage();
       });
@@ -3273,12 +3388,75 @@
   }
 
   function getReviewerImageRect() {
+    const rv = state.reviewerClient;
     const w = Math.max(1, dom.rvStageWrap.clientWidth);
     const h = Math.max(1, dom.rvStageWrap.clientHeight);
     if (!dom.rvSlideImg.classList.contains('hidden') && dom.rvSlideImg.naturalWidth > 0) {
-      return computeRect(w, h, dom.rvSlideImg.naturalWidth, dom.rvSlideImg.naturalHeight, 1, 0, 0);
+      return computeRect(w, h, dom.rvSlideImg.naturalWidth, dom.rvSlideImg.naturalHeight, rv.zoom || 1, rv.panX || 0, rv.panY || 0);
     }
-    return { left: 0, top: 0, drawW: w, drawH: h };
+    return computeRect(w, h, 16, 9, rv.zoom || 1, rv.panX || 0, rv.panY || 0);
+  }
+
+  function applyReviewerTransform() {
+    const rv = state.reviewerClient;
+    const z = Math.abs((rv.zoom || 1) - 1) < 0.01 ? 1 : clamp(rv.zoom || 1, 1, 4);
+    rv.zoom = z;
+    const maxPan = Math.max(0, (z - 1) / 2);
+    rv.panX = z === 1 ? 0 : clamp(rv.panX || 0, -maxPan, maxPan);
+    rv.panY = z === 1 ? 0 : clamp(rv.panY || 0, -maxPan, maxPan);
+
+    dom.rvZoomReset.textContent = `${Math.round(z * 100)}%`;
+
+    if (z <= 1.005) {
+      dom.rvSlideImg.style.transform = '';
+    } else {
+      const box = dom.rvStageWrap.getBoundingClientRect();
+      const natW = dom.rvSlideImg.naturalWidth || 16;
+      const natH = dom.rvSlideImg.naturalHeight || 9;
+      const fitScale = Math.min(Math.max(1, box.width) / natW, Math.max(1, box.height) / natH);
+      const tx = rv.panX * (natW * fitScale);
+      const ty = rv.panY * (natH * fitScale);
+      dom.rvSlideImg.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${z})`;
+    }
+    updateReviewerHint();
+    drawReviewerCanvas();
+  }
+
+  function setReviewerZoom(newZ) {
+    const rv = state.reviewerClient;
+    rv.zoom = Math.abs(newZ - 1) < 0.02 ? 1 : clamp(newZ, 1, 4);
+    if (rv.zoom <= 1.005) { rv.panX = 0; rv.panY = 0; }
+    applyReviewerTransform();
+  }
+
+  function updateReviewerHint() {
+    const rv = state.reviewerClient;
+    if (dom.rvSlideImg.classList.contains('hidden')) {
+      dom.rvHintPill.classList.add('hidden');
+      return;
+    }
+    if (rv.tool === 'hand') {
+      dom.rvHintPill.textContent = rv.zoom > 1.01 ? 'ลากเพื่อเลื่อนดูภาพ · ดับเบิลแตะรีเซ็ต 100%' : 'กด + หรือถ่าง 2 นิ้วเพื่อซูมดูรายละเอียด';
+      dom.rvHintPill.classList.remove('hidden');
+    } else if (rv.tool === 'eraser') {
+      dom.rvHintPill.textContent = 'แตะหรือถูบนเส้นของคุณเพื่อลบทีละเส้น';
+      dom.rvHintPill.classList.remove('hidden');
+    } else if (rv.zoom > 1.01) {
+      dom.rvHintPill.textContent = `ซูม ${Math.round(rv.zoom * 100)}% (เฉพาะเครื่องคุณ) · ใช้ 2 นิ้วเลื่อนภาพได้`;
+      dom.rvHintPill.classList.remove('hidden');
+    } else {
+      dom.rvHintPill.classList.add('hidden');
+    }
+  }
+
+  function updateReviewerToolUi() {
+    const rv = state.reviewerClient;
+    dom.rvStageWrap.classList.toggle('tool-hand', rv.tool === 'hand');
+    dom.rvStageWrap.classList.toggle('tool-eraser', rv.tool === 'eraser');
+    document.querySelectorAll('[data-rv-tool]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.rvTool === rv.tool);
+    });
+    updateReviewerHint();
   }
 
   function drawReviewerCanvas() {
@@ -3312,19 +3490,19 @@
   function renderReviewerStage() {
     const rv = state.reviewerClient;
     const scr = ensureReviewerScreen(rv.viewDisplay);
-    dom.rvSlideMeta.textContent = `จอ ${rv.viewDisplay} · ${scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0'} · ผู้นำเสนอคุมสไลด์`;
+    dom.rvSlideMeta.textContent = `จอ ${rv.viewDisplay} · ${scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0'}`;
 
     if (scr.dataUrl) {
-      dom.rvSlideImg.onload = () => drawReviewerCanvas();
+      dom.rvSlideImg.onload = () => applyReviewerTransform();
       dom.rvSlideImg.classList.remove('hidden');
       dom.rvSlideEmpty.classList.add('hidden');
       if (dom.rvSlideImg.src !== scr.dataUrl) dom.rvSlideImg.src = scr.dataUrl;
-      if (dom.rvSlideImg.complete && dom.rvSlideImg.naturalWidth > 0) drawReviewerCanvas();
+      if (dom.rvSlideImg.complete && dom.rvSlideImg.naturalWidth > 0) applyReviewerTransform();
     } else {
       dom.rvSlideImg.classList.add('hidden');
       dom.rvSlideImg.removeAttribute('src');
       dom.rvSlideEmpty.classList.remove('hidden');
-      drawReviewerCanvas();
+      applyReviewerTransform();
     }
   }
 
@@ -3336,6 +3514,7 @@
     document.body.classList.add('mode-remote');
 
     renderReviewerDisplayTabs();
+    updateReviewerToolUi();
     renderReviewerStage();
 
     if (prefillCode) {
@@ -3388,6 +3567,7 @@
             if (!rv.displays.includes(rv.viewDisplay)) rv.viewDisplay = rv.displays[0];
             rv.users = msg.users || [];
             if (rv.me) {
+              dom.reviewerApp.style.setProperty('--rv-color', rv.me.color);
               dom.rvMyColorDot.style.background = rv.me.color;
               dom.rvMyNameText.textContent = rv.me.name;
               dom.rvMyBadge.classList.remove('hidden');
@@ -3411,8 +3591,9 @@
             scr.page = msg.page || 0;
             scr.total = msg.total || 0;
             if (Array.isArray(msg.strokes)) scr.strokes = msg.strokes;
-            if (pageChanged && rv.localDraft && rv.localDraft.displayId === id) {
-              rv.localDraft = null;
+            if (pageChanged) {
+              rv.redoStack = [];
+              if (rv.localDraft && rv.localDraft.displayId === id) rv.localDraft = null;
             }
             if (id === rv.viewDisplay) renderReviewerStage();
           } else if (msg.type === 'STROKES_SYNC') {
@@ -3441,6 +3622,28 @@
     }
   }
 
+  function findMyStrokeNearPoint(scr, authorId, nx, ny, threshold = 0.028) {
+    const list = scr.strokes || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const st = list[i];
+      if (st.authorId !== authorId || !st.points?.length) continue;
+      if (st.shape === 'rect' || st.shape === 'ellipse') {
+        const p0 = st.points[0];
+        const p1 = st.points[st.points.length - 1];
+        const minX = Math.min(p0.x, p1.x) - threshold;
+        const maxX = Math.max(p0.x, p1.x) + threshold;
+        const minY = Math.min(p0.y, p1.y) - threshold;
+        const maxY = Math.max(p0.y, p1.y) + threshold;
+        if (nx >= minX && nx <= maxX && ny >= minY && ny <= maxY) return st;
+      } else {
+        for (const pt of st.points) {
+          if (Math.hypot(pt.x - nx, pt.y - ny) <= threshold) return st;
+        }
+      }
+    }
+    return null;
+  }
+
   function bindReviewerControls() {
     const sendRv = (msg) => {
       const c = state.reviewerClient.conn;
@@ -3460,76 +3663,248 @@
       else dom.rvJoinBox.classList.remove('hidden');
     });
 
-    dom.rvToolPen.addEventListener('click', () => {
-      state.reviewerClient.tool = 'pen';
-      dom.rvToolPen.classList.add('active');
-      dom.rvToolHigh.classList.remove('active');
-    });
-    dom.rvToolHigh.addEventListener('click', () => {
-      state.reviewerClient.tool = 'highlighter';
-      dom.rvToolHigh.classList.add('active');
-      dom.rvToolPen.classList.remove('active');
+    // Local Zoom controls (only affects teacher's own screen!)
+    dom.rvZoomOut.addEventListener('click', () => setReviewerZoom(state.reviewerClient.zoom - 0.25));
+    dom.rvZoomReset.addEventListener('click', () => setReviewerZoom(1));
+    dom.rvZoomIn.addEventListener('click', () => setReviewerZoom(state.reviewerClient.zoom + 0.25));
+
+    // Note-App Tool Selector
+    document.querySelectorAll('[data-rv-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.reviewerClient.tool = btn.dataset.rvTool || 'pen';
+        updateReviewerToolUi();
+      });
     });
 
-    document.querySelectorAll('.rv-size-btn').forEach((btn) => {
+    // Visual Stroke Width Dots
+    document.querySelectorAll('.rv-size-dot').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.reviewerClient.width = parseFloat(btn.dataset.rvSize || '0.0055');
-        document.querySelectorAll('.rv-size-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        state.reviewerClient.width = parseFloat(btn.dataset.rvSize || '0.0052');
+        document.querySelectorAll('.rv-size-dot').forEach((b) => b.classList.toggle('active', b === btn));
       });
     });
 
     dom.rvUndoBtn.addEventListener('click', () => {
+      const rv = state.reviewerClient;
+      if (!rv.me) return;
+      const scr = ensureReviewerScreen(rv.viewDisplay);
+      // Save popped stroke for Redo
+      for (let i = (scr.strokes || []).length - 1; i >= 0; i--) {
+        if (scr.strokes[i].authorId === rv.me.id) {
+          rv.redoStack.push({ displayId: rv.viewDisplay, stroke: scr.strokes[i] });
+          break;
+        }
+      }
       navigator.vibrate?.(10);
-      sendRv({ type: 'RV_UNDO', displayId: state.reviewerClient.viewDisplay });
+      sendRv({ type: 'RV_UNDO', displayId: rv.viewDisplay });
     });
+
+    dom.rvRedoBtn.addEventListener('click', () => {
+      const rv = state.reviewerClient;
+      const item = rv.redoStack.pop();
+      if (!item || !item.stroke) return;
+      navigator.vibrate?.(10);
+      sendRv({
+        type: 'RV_STROKE_DONE',
+        displayId: item.displayId,
+        strokeId: item.stroke.id,
+        shape: item.stroke.shape || 'free',
+        width: item.stroke.width,
+        alpha: item.stroke.alpha,
+        points: item.stroke.points
+      });
+    });
+
     dom.rvClearMineBtn.addEventListener('click', () => {
+      state.reviewerClient.redoStack = [];
       navigator.vibrate?.(12);
       sendRv({ type: 'RV_CLEAR_MINE', displayId: state.reviewerClient.viewDisplay });
     });
 
-    // Live pen drawing directly on the slide (read-only slide, no swipe navigation!)
-    let activePointerId = null;
+    // Mouse wheel local zoom on desktop/tablet trackpad
+    dom.rvStageWrap.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      setReviewerZoom(state.reviewerClient.zoom + (e.deltaY < 0 ? 0.25 : -0.25));
+    }, { passive: false });
+
+    // Multi-touch 2-finger pinch-to-zoom & 2-finger pan (works in ANY tool mode, just like GoodNotes!)
+    const activeTouches = new Map(); // pointerId -> { x, y }
+    let pinchState = null;
+    let panState = null;
+    let drawPointerId = null;
     let cachedBox = null;
     let cachedRect = null;
     let lastSendTs = 0;
+    let lastHandTap = 0;
+
+    const getTwoTouchMetrics = () => {
+      const pts = Array.from(activeTouches.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const cx = (pts[0].x + pts[1].x) / 2;
+      const cy = (pts[0].y + pts[1].y) / 2;
+      return { dist, cx, cy };
+    };
 
     dom.rvDrawCanvas.addEventListener('pointerdown', (e) => {
       const rv = state.reviewerClient;
-      if (!rv.me || !rv.conn || !rv.conn.open) return;
       e.preventDefault();
-      activePointerId = e.pointerId;
-      cachedBox = dom.rvStageWrap.getBoundingClientRect();
-      cachedRect = getReviewerImageRect();
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       dom.rvDrawCanvas.setPointerCapture?.(e.pointerId);
 
+      // Second finger down -> switch cleanly to 2-finger Pinch-Zoom + Pan (cancel accidental draft)
+      if (activeTouches.size === 2) {
+        if (rv.localDraft && rv.localDraft.points.length < 4) {
+          rv.localDraft = null;
+          drawReviewerCanvas();
+        }
+        drawPointerId = null;
+        panState = null;
+        const m = getTwoTouchMetrics();
+        const rect = getReviewerImageRect();
+        pinchState = {
+          dist: Math.max(1, m.dist),
+          cx: m.cx,
+          cy: m.cy,
+          zoom: rv.zoom,
+          panX: rv.panX,
+          panY: rv.panY,
+          fitW: rect.fitW || dom.rvStageWrap.clientWidth,
+          fitH: rect.fitH || dom.rvStageWrap.clientHeight
+        };
+        return;
+      }
+
+      if (activeTouches.size > 2) return;
+
+      // Hand mode: 1-finger pan + double-tap 200%/100%
+      if (rv.tool === 'hand') {
+        const now = Date.now();
+        if (now - lastHandTap < 270) {
+          setReviewerZoom(rv.zoom > 1.05 ? 1 : 2);
+          lastHandTap = 0;
+          return;
+        }
+        lastHandTap = now;
+        const rect = getReviewerImageRect();
+        panState = {
+          pointerId: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          panX: rv.panX,
+          panY: rv.panY,
+          fitW: rect.fitW || dom.rvStageWrap.clientWidth,
+          fitH: rect.fitH || dom.rvStageWrap.clientHeight
+        };
+        dom.rvStageWrap.classList.add('is-panning');
+        return;
+      }
+
+      if (!rv.me || !rv.conn || !rv.conn.open) return;
+
+      drawPointerId = e.pointerId;
+      cachedBox = dom.rvStageWrap.getBoundingClientRect();
+      cachedRect = getReviewerImageRect();
       const x = clamp((e.clientX - cachedBox.left - cachedRect.left) / Math.max(1, cachedRect.drawW), 0, 1);
       const y = clamp((e.clientY - cachedBox.top - cachedRect.top) / Math.max(1, cachedRect.drawH), 0, 1);
+
+      // Object Eraser mode: erase YOUR OWN stroke touched at (x, y)
+      if (rv.tool === 'eraser') {
+        const scr = ensureReviewerScreen(rv.viewDisplay);
+        const hit = findMyStrokeNearPoint(scr, rv.me.id, x, y, 0.032 / Math.max(1, rv.zoom * 0.7));
+        if (hit) {
+          rv.redoStack.push({ displayId: rv.viewDisplay, stroke: hit });
+          sendRv({ type: 'RV_ERASE_STROKE', displayId: rv.viewDisplay, strokeId: hit.id });
+        }
+        return;
+      }
+
+      // Drawing mode (pen / highlighter / arrow / ellipse / rect)
+      rv.redoStack = [];
       const isHigh = rv.tool === 'highlighter';
+      const shape = (rv.tool === 'arrow' || rv.tool === 'ellipse' || rv.tool === 'rect') ? rv.tool : 'free';
       rv.localDraft = {
         id: `${rv.me.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         displayId: rv.viewDisplay,
         authorId: rv.me.id,
         authorName: rv.me.name,
         isReviewer: true,
+        shape,
         color: rv.me.color,
         width: isHigh ? rv.width * 2.8 : rv.width,
         alpha: isHigh ? 0.34 : 1,
-        points: [{ x, y }]
+        points: shape === 'free' ? [{ x, y }] : [{ x, y }, { x, y }]
       };
       drawReviewerCanvas();
     });
 
     dom.rvDrawCanvas.addEventListener('pointermove', (e) => {
       const rv = state.reviewerClient;
-      if (activePointerId !== e.pointerId || !rv.localDraft) return;
+      if (activeTouches.has(e.pointerId)) {
+        activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      // 2-finger Pinch-Zoom + Pan
+      if (pinchState && activeTouches.size === 2) {
+        e.preventDefault();
+        const m = getTwoTouchMetrics();
+        rv.zoom = clamp(pinchState.zoom * (m.dist / pinchState.dist), 1, 4);
+        const maxPan = Math.max(0, (rv.zoom - 1) / 2);
+        rv.panX = clamp(pinchState.panX + (m.cx - pinchState.cx) / Math.max(1, pinchState.fitW), -maxPan, maxPan);
+        rv.panY = clamp(pinchState.panY + (m.cy - pinchState.cy) / Math.max(1, pinchState.fitH), -maxPan, maxPan);
+        applyReviewerTransform();
+        return;
+      }
+
+      // 1-finger Hand Pan
+      if (panState && panState.pointerId === e.pointerId) {
+        e.preventDefault();
+        const maxPan = Math.max(0, (rv.zoom - 1) / 2);
+        rv.panX = clamp(panState.panX + (e.clientX - panState.x) / Math.max(1, panState.fitW), -maxPan, maxPan);
+        rv.panY = clamp(panState.panY + (e.clientY - panState.y) / Math.max(1, panState.fitH), -maxPan, maxPan);
+        applyReviewerTransform();
+        return;
+      }
+
+      if (drawPointerId !== e.pointerId) return;
       e.preventDefault();
       const box = cachedBox || dom.rvStageWrap.getBoundingClientRect();
       const rect = cachedRect || getReviewerImageRect();
       const x = clamp((e.clientX - box.left - rect.left) / Math.max(1, rect.drawW), 0, 1);
       const y = clamp((e.clientY - box.top - rect.top) / Math.max(1, rect.drawH), 0, 1);
+
+      if (rv.tool === 'eraser' && rv.me) {
+        const scr = ensureReviewerScreen(rv.viewDisplay);
+        const hit = findMyStrokeNearPoint(scr, rv.me.id, x, y, 0.032 / Math.max(1, rv.zoom * 0.7));
+        if (hit) {
+          rv.redoStack.push({ displayId: rv.viewDisplay, stroke: hit });
+          sendRv({ type: 'RV_ERASE_STROKE', displayId: rv.viewDisplay, strokeId: hit.id });
+        }
+        return;
+      }
+
+      if (!rv.localDraft) return;
       const pts = rv.localDraft.points;
+      if (rv.localDraft.shape !== 'free') {
+        pts[1] = { x, y };
+        drawReviewerCanvas();
+        const now = performance.now();
+        if (now - lastSendTs > 55) {
+          lastSendTs = now;
+          sendRv({
+            type: 'RV_STROKE_UPDATE',
+            displayId: rv.localDraft.displayId,
+            strokeId: rv.localDraft.id,
+            shape: rv.localDraft.shape,
+            width: rv.localDraft.width,
+            alpha: rv.localDraft.alpha,
+            points: pts
+          });
+        }
+        return;
+      }
+
       const last = pts[pts.length - 1];
-      if (!last || Math.hypot(x - last.x, y - last.y) > 0.0025) {
+      if (!last || Math.hypot(x - last.x, y - last.y) > 0.002) {
         pts.push({ x, y });
         drawReviewerCanvas();
         const now = performance.now();
@@ -3539,6 +3914,7 @@
             type: 'RV_STROKE_UPDATE',
             displayId: rv.localDraft.displayId,
             strokeId: rv.localDraft.id,
+            shape: 'free',
             width: rv.localDraft.width,
             alpha: rv.localDraft.alpha,
             points: pts
@@ -3547,20 +3923,33 @@
       }
     });
 
-    const finishRvStroke = (e) => {
+    const finishRvPointer = (e) => {
       const rv = state.reviewerClient;
-      if (activePointerId !== e.pointerId) return;
-      activePointerId = null;
+      activeTouches.delete(e.pointerId);
+      if (activeTouches.size < 2) pinchState = null;
+
+      if (panState && panState.pointerId === e.pointerId) {
+        panState = null;
+        dom.rvStageWrap.classList.remove('is-panning');
+      }
+
+      if (drawPointerId !== e.pointerId) return;
+      drawPointerId = null;
       cachedBox = null;
       cachedRect = null;
       if (rv.localDraft) {
         const draft = rv.localDraft;
         rv.localDraft = null;
-        if (draft.points.length >= 2) {
+        const moved = draft.points.length >= 2 && (
+          draft.shape === 'free' ||
+          Math.hypot(draft.points[1].x - draft.points[0].x, draft.points[1].y - draft.points[0].y) > 0.008
+        );
+        if (moved) {
           sendRv({
             type: 'RV_STROKE_DONE',
             displayId: draft.displayId,
             strokeId: draft.id,
+            shape: draft.shape,
             width: draft.width,
             alpha: draft.alpha,
             points: draft.points
@@ -3570,14 +3959,14 @@
         }
       }
     };
-    dom.rvDrawCanvas.addEventListener('pointerup', finishRvStroke);
-    dom.rvDrawCanvas.addEventListener('pointercancel', finishRvStroke);
+    dom.rvDrawCanvas.addEventListener('pointerup', finishRvPointer);
+    dom.rvDrawCanvas.addEventListener('pointercancel', finishRvPointer);
 
     let rvResizeTimer = null;
     const onRvResize = () => {
       if (dom.reviewerApp.classList.contains('hidden')) return;
       clearTimeout(rvResizeTimer);
-      rvResizeTimer = setTimeout(drawReviewerCanvas, 80);
+      rvResizeTimer = setTimeout(applyReviewerTransform, 80);
     };
     window.addEventListener('resize', onRvResize);
     window.addEventListener('orientationchange', onRvResize);
