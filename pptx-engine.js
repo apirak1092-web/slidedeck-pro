@@ -243,14 +243,39 @@
     return { x, y, w, h, rot, flipH, flipV };
   }
 
-  function parseParagraphs(txBody, themeColors, defaultFontSizePt = 18) {
+  function getDefRPr(container, lvl) {
+    if (!container) return null;
+    const lstStyle = firstChild(container, 'lstStyle');
+    if (lstStyle) {
+      const lvlTag = `lvl${(lvl || 0) + 1}pPr`;
+      const lvlPPr = firstChild(lstStyle, lvlTag) || firstChild(lstStyle, 'defPPr');
+      const rPr = firstChild(lvlPPr, 'defRPr');
+      if (rPr) return rPr;
+    }
+    return null;
+  }
+
+  function parseParagraphs(txBody, themeColors, defaultFontSizePt = 14) {
     if (!txBody) return null;
     const bodyPr = firstChild(txBody, 'bodyPr');
     const anchor = getAttr(bodyPr, 'anchor') || 't'; // t | ctr | b
-    const lIns = parseInt(getAttr(bodyPr, 'lIns') || '91440', 10) / EMU_PER_PX;
-    const tIns = parseInt(getAttr(bodyPr, 'tIns') || '45720', 10) / EMU_PER_PX;
-    const rIns = parseInt(getAttr(bodyPr, 'rIns') || '91440', 10) / EMU_PER_PX;
-    const bIns = parseInt(getAttr(bodyPr, 'bIns') || '45720', 10) / EMU_PER_PX;
+    const wrapMode = getAttr(bodyPr, 'wrap') || 'square'; // 'none' | 'square'
+    const lInsAttr = getAttr(bodyPr, 'lIns');
+    const tInsAttr = getAttr(bodyPr, 'tIns');
+    const rInsAttr = getAttr(bodyPr, 'rIns');
+    const bInsAttr = getAttr(bodyPr, 'bIns');
+    const lIns = (lInsAttr !== '' ? parseInt(lInsAttr, 10) : 91440) / EMU_PER_PX;
+    const tIns = (tInsAttr !== '' ? parseInt(tInsAttr, 10) : 45720) / EMU_PER_PX;
+    const rIns = (rInsAttr !== '' ? parseInt(rInsAttr, 10) : 91440) / EMU_PER_PX;
+    const bIns = (bInsAttr !== '' ? parseInt(bInsAttr, 10) : 45720) / EMU_PER_PX;
+
+    const normAutofit = firstChild(bodyPr, 'normAutofit');
+    const fontScale = normAutofit && getAttr(normAutofit, 'fontScale')
+      ? clamp(parseInt(getAttr(normAutofit, 'fontScale'), 10) / 100000, 0.35, 1.5)
+      : 1;
+    const lnSpcReduction = normAutofit && getAttr(normAutofit, 'lnSpcReduction')
+      ? clamp(parseInt(getAttr(normAutofit, 'lnSpcReduction'), 10) / 100000, 0, 0.4)
+      : 0;
 
     const paragraphs = [];
     let autoNumCounter = 0;
@@ -259,6 +284,19 @@
       const pPr = firstChild(pEl, 'pPr');
       const algn = getAttr(pPr, 'algn') || 'l';
       const lvl = parseInt(getAttr(pPr, 'lvl') || '0', 10);
+      const pDefRPr = firstChild(pPr, 'defRPr') || getDefRPr(txBody, lvl);
+      const pDefSzAttr = getAttr(pDefRPr, 'sz');
+      const pDefaultPt = pDefSzAttr ? (parseInt(pDefSzAttr, 10) / 100) : defaultFontSizePt;
+      const pDefColor = resolveColor(firstChild(pDefRPr, 'solidFill'), themeColors);
+
+      // Line spacing if specified in <a:lnSpc><a:spcPct val="..."/>
+      let lineMult = 1.22 - lnSpcReduction;
+      const lnSpc = firstChild(pPr, 'lnSpc');
+      const spcPct = firstChild(lnSpc, 'spcPct');
+      if (spcPct && getAttr(spcPct, 'val')) {
+        lineMult = clamp((parseInt(getAttr(spcPct, 'val'), 10) / 100000) * 1.15, 0.9, 2.2);
+      }
+
       const hasBuNone = !!firstChild(pPr, 'buNone');
       const buCharEl = firstChild(pPr, 'buChar');
       const buAutoEl = firstChild(pPr, 'buAutoNum');
@@ -271,7 +309,7 @@
         }
       }
 
-      const runs = [];
+      const rawRuns = [];
       for (const child of directChildren(pEl)) {
         if (child.localName === 'r') {
           const rPr = firstChild(child, 'rPr');
@@ -279,30 +317,53 @@
           const text = tEl ? (tEl.textContent || '') : '';
           if (!text) continue;
           const szAttr = getAttr(rPr, 'sz');
-          const fontSizePt = szAttr ? parseInt(szAttr, 10) / 100 : defaultFontSizePt;
-          const bold = getAttr(rPr, 'b') === '1' || getAttr(rPr, 'b') === 'true';
+          const fontSizePt = (szAttr ? parseInt(szAttr, 10) / 100 : pDefaultPt) * fontScale;
+          const bold = getAttr(rPr, 'b') === '1' || getAttr(rPr, 'b') === 'true' || (!rPr && getAttr(pDefRPr, 'b') === '1');
           const italic = getAttr(rPr, 'i') === '1' || getAttr(rPr, 'i') === 'true';
           const underline = getAttr(rPr, 'u') && getAttr(rPr, 'u') !== 'none';
           const solidFill = firstChild(rPr, 'solidFill');
-          const color = resolveColor(solidFill, themeColors) || null;
+          const color = resolveColor(solidFill, themeColors) || pDefColor || null;
+          const cs = firstChild(rPr, 'cs');
           const latin = firstChild(rPr, 'latin');
-          const fontFamily = getAttr(latin, 'typeface') || '';
-          runs.push({ text, fontSizePt, bold, italic, underline, color, fontFamily });
+          const fontFamily = getAttr(cs, 'typeface') || getAttr(latin, 'typeface') || '';
+          rawRuns.push({ text, fontSizePt, bold, italic, underline, color, fontFamily });
         } else if (child.localName === 'br') {
-          runs.push({ text: '\n', fontSizePt: defaultFontSizePt, bold: false, italic: false, underline: false, color: null, fontFamily: '' });
+          rawRuns.push({ text: '\n', fontSizePt: pDefaultPt * fontScale, bold: false, italic: false, underline: false, color: pDefColor, fontFamily: '' });
         } else if (child.localName === 'fld') {
           const tEl = firstChild(child, 't');
           if (tEl && tEl.textContent) {
-            runs.push({ text: tEl.textContent, fontSizePt: defaultFontSizePt, bold: false, italic: false, underline: false, color: null, fontFamily: '' });
+            rawRuns.push({ text: tEl.textContent, fontSizePt: pDefaultPt * fontScale, bold: false, italic: false, underline: false, color: pDefColor, fontFamily: '' });
           }
         }
       }
+
+      // Merge adjacent runs with identical styling so Thai vowels/tone marks stay attached to their base consonant
+      const runs = [];
+      for (const r of rawRuns) {
+        const prev = runs[runs.length - 1];
+        if (
+          prev &&
+          r.text !== '\n' &&
+          prev.text !== '\n' &&
+          Math.abs(prev.fontSizePt - r.fontSizePt) < 0.05 &&
+          prev.bold === r.bold &&
+          prev.italic === r.italic &&
+          prev.underline === r.underline &&
+          prev.color === r.color &&
+          prev.fontFamily === r.fontFamily
+        ) {
+          prev.text += r.text;
+        } else {
+          runs.push({ ...r });
+        }
+      }
+
       if (bullet && runs.length > 0) {
         runs[0] = { ...runs[0], text: bullet + runs[0].text };
       }
-      paragraphs.push({ algn, lvl, runs });
+      paragraphs.push({ algn, lvl, lineMult, runs });
     }
-    return { anchor, lIns, tIns, rIns, bIns, paragraphs };
+    return { anchor, wrapMode, lIns, tIns, rIns, bIns, paragraphs };
   }
 
   function parseTable(graphicFrame, xfrm, themeColors) {
@@ -318,7 +379,7 @@
         const tcPr = firstChild(tc, 'tcPr');
         const fill = parseFill(tcPr, themeColors, {}, '');
         const txBody = firstChild(tc, 'txBody');
-        const textBox = parseParagraphs(txBody, themeColors, 14);
+        const textBox = parseParagraphs(txBody, themeColors, 12);
         return {
           fill: fill && fill.type === 'solid' ? fill.color : null,
           textBox,
@@ -423,6 +484,20 @@
         continue;
       }
 
+      if (tag === 'cxnSp') {
+        const spPr = firstChild(node, 'spPr');
+        const xfrm = parseXfrm(firstChild(spPr, 'xfrm'), parentTransform);
+        if (!xfrm) continue;
+        const ln = firstChild(spPr, 'ln');
+        if (ln && !firstChild(ln, 'noFill')) {
+          const lnSolid = firstChild(ln, 'solidFill');
+          const lnColor = resolveColor(lnSolid, themeColors) || '#111111';
+          const lnW = Math.max(1, parseInt(getAttr(ln, 'w') || '12700', 10) / EMU_PER_PX);
+          elements.push({ type: 'line', xfrm, stroke: { color: lnColor, width: lnW } });
+        }
+        continue;
+      }
+
       if (tag === 'sp') {
         const spPr = firstChild(node, 'spPr');
         const nvSpPr = firstChild(node, 'nvSpPr');
@@ -440,11 +515,10 @@
             xfrm = { x: slideW * 0.07, y: slideH * 0.28, w: slideW * 0.86, h: slideH * 0.62, rot: 0 };
           }
         }
-        if (!xfrm || xfrm.w <= 0 || xfrm.h <= 0) continue;
+        if (!xfrm || (xfrm.w <= 0 && xfrm.h <= 0)) continue;
 
         const prstGeom = firstChild(spPr, 'prstGeom');
         const geom = getAttr(prstGeom, 'prst') || 'rect';
-        const fill = parseFill(spPr, themeColors, rels, baseFile);
         const ln = firstChild(spPr, 'ln');
         let stroke = null;
         if (ln && !firstChild(ln, 'noFill')) {
@@ -454,7 +528,14 @@
           if (lnColor) stroke = { color: lnColor, width: lnW };
         }
 
-        const defaultPt = (phType === 'title' || phType === 'ctrTitle') ? 38 : (phType === 'subTitle' ? 24 : 18);
+        if (geom === 'line' || geom === 'straightConnector1') {
+          if (stroke) elements.push({ type: 'line', xfrm, stroke });
+          continue;
+        }
+        if (xfrm.w <= 0 || xfrm.h <= 0) continue;
+
+        const fill = parseFill(spPr, themeColors, rels, baseFile);
+        const defaultPt = (phType === 'title' || phType === 'ctrTitle') ? 28 : (phType === 'subTitle' ? 20 : 14);
         const txBody = firstChild(node, 'txBody');
         const textBox = parseParagraphs(txBody, themeColors, defaultPt);
 
@@ -469,6 +550,23 @@
         if (tblEl) elements.push(tblEl);
       }
     }
+  }
+
+  function splitGraphemes(str) {
+    if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+      const seg = new Intl.Segmenter('th', { granularity: 'grapheme' });
+      return Array.from(seg.segment(str), (s) => s.segment);
+    }
+    // Fallback: attach Thai combining marks to their preceding base consonant
+    const clusters = [];
+    for (const ch of str) {
+      if (clusters.length > 0 && /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E\u0300-\u036F]/.test(ch)) {
+        clusters[clusters.length - 1] += ch;
+      } else {
+        clusters.push(ch);
+      }
+    }
+    return clusters;
   }
 
   function drawRoundedRect(ctx, x, y, w, h, r) {
@@ -511,32 +609,49 @@
 
   function drawTextBox(ctx, textBox, x, y, w, h, defaultColor = '#111111') {
     if (!textBox || !textBox.paragraphs?.length) return;
-    const padL = textBox.lIns || 6;
-    const padR = textBox.rIns || 6;
-    const padT = textBox.tIns || 4;
-    const padB = textBox.bIns || 4;
-    const maxW = Math.max(10, w - padL - padR);
+    const padL = Math.min(textBox.lIns || 0, w * 0.2);
+    const padR = Math.min(textBox.rIns || 0, w * 0.2);
+    const padT = Math.min(textBox.tIns || 0, h * 0.2);
+    const padB = Math.min(textBox.bIns || 0, h * 0.2);
+    const noWrap = textBox.wrapMode === 'none';
+    const maxW = noWrap ? 99999 : Math.max(12, w - padL - padR);
 
-    // Measure wrapped lines first so vertical centering (anchor='ctr' / 'b') is accurate
     const wrappedLines = [];
     for (const p of textBox.paragraphs) {
       const indent = (p.lvl || 0) * 18;
-      const availW = Math.max(10, maxW - indent);
+      const availW = noWrap ? 99999 : Math.max(12, maxW - indent);
+      const lineMult = p.lineMult || 1.22;
       if (!p.runs.length) {
-        wrappedLines.push({ algn: p.algn, indent, lineH: 20, segs: [] });
+        wrappedLines.push({ algn: p.algn, indent, lineH: 16, segs: [] });
         continue;
       }
 
-      // Split into styled tokens (preserving spaces and Thai/CJK word segments)
       let curSegs = [];
       let curW = 0;
-      let curMaxPx = 16;
+      let curMaxPx = 12;
+
+      const addSeg = (text, fontStr, color, underline, fontPx) => {
+        const prev = curSegs[curSegs.length - 1];
+        if (prev && prev.fontStr === fontStr && prev.color === color && prev.underline === underline) {
+          prev.text += text;
+          ctx.font = fontStr;
+          const nextW = ctx.measureText(prev.text).width;
+          curW += (nextW - prev.w);
+          prev.w = nextW;
+        } else {
+          ctx.font = fontStr;
+          const tw = ctx.measureText(text).width;
+          curSegs.push({ text, fontStr, color, underline, w: tw, fontPx });
+          curW += tw;
+        }
+        curMaxPx = Math.max(curMaxPx, fontPx);
+      };
 
       const pushLine = () => {
-        wrappedLines.push({ algn: p.algn, indent, lineH: curMaxPx * 1.28, segs: curSegs });
+        wrappedLines.push({ algn: p.algn, indent, lineH: curMaxPx * lineMult, segs: curSegs });
         curSegs = [];
         curW = 0;
-        curMaxPx = 16;
+        curMaxPx = 12;
       };
 
       for (const run of p.runs) {
@@ -544,54 +659,41 @@
           pushLine();
           continue;
         }
-        const fontPx = Math.max(8, run.fontSizePt * (96 / 72));
+        const fontPx = Math.max(7, run.fontSizePt * (96 / 72));
         const fontStr = `${run.italic ? 'italic ' : ''}${run.bold ? '700 ' : '400 '}${fontPx.toFixed(1)}px ${run.fontFamily ? `"${run.fontFamily}", ` : ''}"Noto Sans Thai", "Inter", sans-serif`;
         ctx.font = fontStr;
         const color = run.color || defaultColor;
-        const parts = run.text.split(/(\s+)/);
 
+        if (noWrap) {
+          addSeg(run.text, fontStr, color, run.underline, fontPx);
+          continue;
+        }
+
+        const parts = run.text.split(/(\s+)/);
         for (const part of parts) {
           if (!part) continue;
           const pw = ctx.measureText(part).width;
-          if (curW + pw <= availW || curSegs.length === 0) {
-            if (pw > availW && part.length > 4) {
-              // Break long unspaced Thai/URL strings by character
-              let chunk = '';
-              for (const ch of part) {
-                const testW = ctx.measureText(chunk + ch).width;
-                if (curW + testW > availW && (chunk || curSegs.length > 0)) {
-                  if (chunk) {
-                    const cw = ctx.measureText(chunk).width;
-                    curSegs.push({ text: chunk, fontStr, color, underline: run.underline, w: cw, fontPx });
-                    curW += cw;
-                    curMaxPx = Math.max(curMaxPx, fontPx);
-                  }
-                  pushLine();
-                  chunk = ch;
-                } else {
-                  chunk += ch;
-                }
+          if (curW + pw <= availW) {
+            addSeg(part, fontStr, color, run.underline, fontPx);
+          } else if (pw > availW) {
+            // Wrap long unspaced Thai/URL words by grapheme cluster (never splits Thai vowels/tones!)
+            const clusters = splitGraphemes(part);
+            let chunk = '';
+            for (const g of clusters) {
+              const testW = ctx.measureText(chunk + g).width;
+              if (curW + testW > availW && (chunk || curSegs.length > 0)) {
+                if (chunk) addSeg(chunk, fontStr, color, run.underline, fontPx);
+                pushLine();
+                chunk = g;
+              } else {
+                chunk += g;
               }
-              if (chunk) {
-                const cw = ctx.measureText(chunk).width;
-                curSegs.push({ text: chunk, fontStr, color, underline: run.underline, w: cw, fontPx });
-                curW += cw;
-                curMaxPx = Math.max(curMaxPx, fontPx);
-              }
-            } else {
-              curSegs.push({ text: part, fontStr, color, underline: run.underline, w: pw, fontPx });
-              curW += pw;
-              curMaxPx = Math.max(curMaxPx, fontPx);
             }
+            if (chunk) addSeg(chunk, fontStr, color, run.underline, fontPx);
           } else {
-            pushLine();
+            if (curSegs.length > 0) pushLine();
             const trimmed = part.trimStart();
-            if (trimmed) {
-              const tw = ctx.measureText(trimmed).width;
-              curSegs.push({ text: trimmed, fontStr, color, underline: run.underline, w: tw, fontPx });
-              curW = tw;
-              curMaxPx = Math.max(curMaxPx, fontPx);
-            }
+            if (trimmed) addSeg(trimmed, fontStr, color, run.underline, fontPx);
           }
         }
       }
@@ -601,22 +703,24 @@
     const totalH = wrappedLines.reduce((sum, l) => sum + l.lineH, 0);
     let drawY = y + padT;
     if (textBox.anchor === 'ctr') {
-      drawY = y + padT + Math.max(0, (h - padT - padB - totalH) / 2);
+      drawY = y + padT + (h - padT - padB - totalH) / 2;
     } else if (textBox.anchor === 'b') {
       drawY = y + h - padB - totalH;
     }
 
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y, w, h);
-    ctx.clip();
     ctx.textBaseline = 'alphabetic';
 
     for (const line of wrappedLines) {
       const lineW = line.segs.reduce((sum, s) => sum + s.w, 0);
       let drawX = x + padL + line.indent;
-      if (line.algn === 'ctr') drawX = x + padL + line.indent + Math.max(0, (maxW - line.indent - lineW) / 2);
-      else if (line.algn === 'r') drawX = x + w - padR - lineW;
+      if (line.algn === 'ctr') {
+        drawX = noWrap
+          ? x + (w - lineW) / 2
+          : x + padL + line.indent + (maxW - line.indent - lineW) / 2;
+      } else if (line.algn === 'r') {
+        drawX = x + w - padR - lineW;
+      }
 
       const baselineY = drawY + line.lineH * 0.78;
       for (const seg of line.segs) {
@@ -844,6 +948,13 @@
           ctx.lineTo(cx - r * 0.28, cy + r * 0.42);
           ctx.closePath();
           ctx.fill();
+        } else if (el.type === 'line' && el.stroke) {
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + w, y + h);
+          ctx.strokeStyle = el.stroke.color;
+          ctx.lineWidth = el.stroke.width;
+          ctx.stroke();
         } else if (el.type === 'shape') {
           const drawPath = () => {
             if (el.geom === 'ellipse') {
