@@ -4183,6 +4183,38 @@
     };
     window.addEventListener('resize', onRvResize);
     window.addEventListener('orientationchange', onRvResize);
+
+    // Desktop / iPad hardware-keyboard shortcuts for Teacher/Reviewer mode
+    window.addEventListener('keydown', (e) => {
+      if (dom.reviewerApp.classList.contains('hidden')) return;
+      if (!dom.rvJoinBox.classList.contains('hidden')) return;
+      if (e.target.closest('input, textarea, select')) return;
+
+      const rv = state.reviewerClient;
+      const scr = ensureReviewerScreen(rv.viewDisplay);
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
+        e.preventDefault();
+        if (e.shiftKey) dom.rvRedoBtn.click();
+        else dom.rvUndoBtn.click();
+        return;
+      }
+      if (e.code === 'ArrowRight' || e.code === 'PageDown') {
+        e.preventDefault();
+        if (scr.page < scr.total) requestReviewerSlide(rv.viewDisplay, scr.page + 1, { followHost: false });
+      } else if (e.code === 'ArrowLeft' || e.code === 'PageUp') {
+        e.preventDefault();
+        if (scr.page > 1) requestReviewerSlide(rv.viewDisplay, scr.page - 1, { followHost: false });
+      } else if (e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        setReviewerZoom(rv.zoom + 0.25);
+      } else if (e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        setReviewerZoom(rv.zoom - 0.25);
+      } else if (e.code === 'Digit0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        setReviewerZoom(1);
+      }
+    });
   }
 
   // ================= EVENT BINDINGS =================
@@ -4401,6 +4433,22 @@
       dom.timerText.textContent = '00:00';
       dom.btnTimerToggle.textContent = 'เริ่ม';
     });
+
+    // Mobile Presenter bottom tab switcher (< 768px)
+    const mobileTabs = document.querySelectorAll('#mobilePanelTabs [data-mobile-tab]');
+    if (mobileTabs.length) {
+      dom.desktopApp.dataset.mobileView = 'stage';
+      mobileTabs.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const view = btn.dataset.mobileTab || 'stage';
+          dom.desktopApp.dataset.mobileView = view;
+          mobileTabs.forEach((b) => b.classList.toggle('active', b === btn));
+          if (view === 'stage') {
+            requestAnimationFrame(() => renderActiveStage());
+          }
+        });
+      });
+    }
 
     // Global keyboard shortcuts (e.code works on Thai keyboard)
     window.addEventListener('keydown', (e) => {
