@@ -46,8 +46,6 @@
       <div class="projector-empty-sub">เปิดหรือเลือกไฟล์ PDF / PPTX จากหน้าควบคุมหลัก — กด F11 หรือปุ่มเต็มจอด้านล่างเพื่อฉายเต็มหน้าจอ</div>
     </div>
 
-    <div id="blackOverlay" class="screen-mask mask-black hidden"></div>
-    <div id="whiteOverlay" class="screen-mask mask-white hidden"></div>
     <button id="zoomBadge" class="zoom-badge hidden" type="button" title="คลิกหรือกด 0 เพื่อรีเซ็ต 100%">100%</button>
     <div id="toast" class="toast hidden"></div>
 
@@ -64,7 +62,6 @@
       <button id="hudZoomIn" class="btn btn-dark" type="button" title="ซูมเข้า (+)">+</button>
       <span class="hud-sep"></span>
       <button id="hudLock" class="btn btn-dark" type="button" title="ปักหมุด/ปลดหมุด (L)">ปักหมุด</button>
-      <button id="hudBlack" class="btn btn-dark" type="button" title="จอดำ (B)">จอดำ</button>
       <button id="hudFull" class="btn btn-dark" type="button" title="เต็มจอ (F หรือ F11)">เต็มจอ</button>
     </div>
   </div>
@@ -90,8 +87,6 @@
         overlay: document.getElementById('overlayCanvas'),
         emptyBox: document.getElementById('emptyBox'),
         emptyTitle: document.getElementById('emptyTitle'),
-        blackOverlay: document.getElementById('blackOverlay'),
-        whiteOverlay: document.getElementById('whiteOverlay'),
         zoomBadge: document.getElementById('zoomBadge'),
         toast: document.getElementById('toast'),
         hud: document.getElementById('hud'),
@@ -104,7 +99,6 @@
         hudZoomReset: document.getElementById('hudZoomReset'),
         hudZoomIn: document.getElementById('hudZoomIn'),
         hudLock: document.getElementById('hudLock'),
-        hudBlack: document.getElementById('hudBlack'),
         hudFull: document.getElementById('hudFull')
       };
 
@@ -399,9 +393,6 @@
         el.hudPage.textContent = state.total > 0 ? `${state.page} / ${state.total}` : '0 / 0';
         el.hudZoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
         el.hudLock.classList.toggle('is-active', state.locked);
-        el.hudBlack.classList.toggle('is-active', state.black);
-        el.blackOverlay.classList.toggle('hidden', !state.black);
-        el.whiteOverlay.classList.toggle('hidden', !state.white || state.black);
         el.zoomBadge.textContent = `ซูม ${Math.round(state.zoom * 100)}% • แตะรีเซ็ต`;
         el.zoomBadge.classList.toggle('hidden', !isZoomed || !state.deckId);
         el.stage.classList.toggle('can-pan', isZoomed && !isPanning);
@@ -1317,7 +1308,6 @@
       bindHudBtn(el.hudZoomReset, () => setZoomAt(1));
       bindHudBtn(el.hudZoomIn, () => setZoomAt(state.zoom + 0.25));
       bindHudBtn(el.hudLock, () => sendAction('TOGGLE_LOCK'));
-      bindHudBtn(el.hudBlack, () => sendAction('TOGGLE_BLACK'));
       bindHudBtn(el.hudFull, () => toggleFullscreen());
 
       el.zoomBadge.addEventListener('click', (e) => {
@@ -1343,12 +1333,6 @@
         } else if (code === 'KeyL') {
           e.preventDefault();
           sendAction('TOGGLE_LOCK');
-        } else if (code === 'KeyB') {
-          e.preventDefault();
-          sendAction('TOGGLE_BLACK');
-        } else if (code === 'KeyW') {
-          e.preventDefault();
-          sendAction('TOGGLE_WHITE');
         } else if (code === 'KeyF') {
           e.preventDefault();
           toggleFullscreen();
