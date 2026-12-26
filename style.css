@@ -1701,16 +1701,17 @@ body.mode-remote {
   .rm-nav-btn { font-size: 12px; }
 }
 
-/* ================= FLUID ANIMATIONS & SMOOTH MOVEMENT ================= */
+/* ================= SMOOTH TRANSITIONS & FLUID ANIMATIONS (EASE-IN-OUT) ================= */
 :root {
-  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-smooth: ease-in-out;
+  --ease-fluid: ease-in-out;
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Smooth spring zoom/pan glide on button/wheel/double-tap, instant 1:1 while fingers touch (.is-interacting) */
+/* Smooth ease-in-out zoom/pan glide on button/wheel/double-tap, instant 1:1 while fingers touch (.is-interacting) */
 .rv-slide-img,
 .rm-card-img {
-  transition: transform 0.24s var(--ease-fluid), opacity 0.2s ease;
+  transition: transform 0.28s ease-in-out, opacity 0.22s ease-in-out;
   will-change: transform;
 }
 .rv-slide-img.is-interacting,
@@ -1719,24 +1720,24 @@ body.mode-remote {
   transition: none !important;
 }
 
-/* Fluid slide transition (pure opacity, Safari-safe for <canvas> & <img>) */
+/* Smooth slide transition (pure opacity, Safari-safe for <canvas> & <img>) */
 @keyframes slideFluidIn {
   from {
-    opacity: 0.45;
+    opacity: 0.4;
   }
   to {
     opacity: 1;
   }
 }
 .is-slide-entering {
-  animation: slideFluidIn 0.2s var(--ease-fluid);
+  animation: slideFluidIn 0.26s ease-in-out;
 }
 
-/* Fluid modal & join card pop-in */
+/* Smooth modal & join card pop-in */
 @keyframes modalFluidIn {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.965);
+    transform: translateY(10px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -1747,13 +1748,14 @@ body.mode-remote {
 .rm-join:not(.hidden) {
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
+  transition: opacity 0.24s ease-in-out, backdrop-filter 0.24s ease-in-out;
 }
 .modal:not(.hidden) .modal-card,
 .rm-join:not(.hidden) .rm-join-card {
-  animation: modalFluidIn 0.26s var(--ease-fluid) both;
+  animation: modalFluidIn 0.28s ease-in-out both;
 }
 
-/* Fluid toast notification */
+/* Smooth toast notification */
 @keyframes toastFluidIn {
   from {
     opacity: 0;
@@ -1765,30 +1767,36 @@ body.mode-remote {
   }
 }
 .toast:not(.hidden) {
-  animation: toastFluidIn 0.22s var(--ease-fluid) both;
+  animation: toastFluidIn 0.24s ease-in-out both;
 }
 
-/* Tactile spring micro-interactions on buttons & cards */
+/* Smooth ease-in-out micro-interactions on buttons, inputs, tabs & cards */
 .btn,
+.input,
+.select,
+.note-input,
 .rm-nav-btn,
 .rm-sec-btn,
 .rm-target-btn,
 .rm-mode-btn,
 .rm-mini-btn,
+.rm-screen-card,
 .rv-tool-btn,
 .rv-size-dot,
 .rv-follow-btn,
+.rv-hint-pill,
 .mpt-btn,
 .display-card,
 .slide-item,
-.deck-item {
+.deck-item,
+.zoom-badge {
   transition:
-    transform 0.16s var(--ease-fluid),
-    background-color 0.18s var(--ease-fluid),
-    border-color 0.18s var(--ease-fluid),
-    color 0.18s var(--ease-fluid),
-    box-shadow 0.2s var(--ease-fluid),
-    opacity 0.18s ease;
+    transform 0.2s ease-in-out,
+    background-color 0.2s ease-in-out,
+    border-color 0.2s ease-in-out,
+    color 0.2s ease-in-out,
+    box-shadow 0.22s ease-in-out,
+    opacity 0.2s ease-in-out;
 }
 .rm-nav-btn:active:not(:disabled),
 .rm-sec-btn:active:not(:disabled),
@@ -1796,14 +1804,16 @@ body.mode-remote {
 .rv-follow-btn:active:not(:disabled),
 .mpt-btn:active,
 .btn:active:not(:disabled) {
-  transform: scale(0.965);
+  transform: scale(0.97);
 }
 .rv-tool-btn.active {
   transform: translateY(-1px);
 }
+.rv-size-dot i {
+  transition: transform 0.22s ease-in-out;
+}
 .rv-size-dot.active i {
   transform: scale(1.08);
-  transition: transform 0.2s var(--ease-spring);
 }
 .display-card:hover,
 .slide-item:hover {
@@ -1811,7 +1821,7 @@ body.mode-remote {
 }
 .projector-hud,
 .fs-hud {
-  transition: opacity 0.24s var(--ease-fluid), transform 0.24s var(--ease-fluid);
+  transition: opacity 0.26s ease-in-out, transform 0.26s ease-in-out;
 }
 
 /* Respect accessibility reduced-motion preference */
