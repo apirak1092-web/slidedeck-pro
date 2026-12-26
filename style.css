@@ -1719,19 +1719,17 @@ body.mode-remote {
   transition: none !important;
 }
 
-/* Fluid slide transition (cross-fade + micro-scale, zero layout shift) */
+/* Fluid slide transition (pure opacity, Safari-safe for <canvas> & <img>) */
 @keyframes slideFluidIn {
   from {
-    opacity: 0.35;
-    filter: blur(0.4px);
+    opacity: 0.45;
   }
   to {
     opacity: 1;
-    filter: blur(0);
   }
 }
 .is-slide-entering {
-  animation: slideFluidIn 0.22s var(--ease-fluid) both;
+  animation: slideFluidIn 0.2s var(--ease-fluid);
 }
 
 /* Fluid modal & join card pop-in */
