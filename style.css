@@ -1701,7 +1701,7 @@ body.mode-remote {
   .rm-nav-btn { font-size: 12px; }
 }
 
-/* ================= SMOOTH TRANSITIONS & FLUID ANIMATIONS (EASE-IN-OUT) ================= */
+/* ================= SMOOTH TRANSITIONS & FLUID MOTION (EASE-IN-OUT) ================= */
 :root {
   --ease-smooth: ease-in-out;
   --ease-fluid: ease-in-out;
@@ -1720,57 +1720,127 @@ body.mode-remote {
   transition: none !important;
 }
 
-/* Smooth slide transition (pure opacity, Safari-safe for <canvas> & <img>) */
+/* Directional fluid slide transitions (pure GPU transform + opacity, Safari-safe) */
 @keyframes slideFluidIn {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+@keyframes slideNextIn {
+  from { opacity: 0.3; transform: translate3d(18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes slidePrevIn {
+  from { opacity: 0.3; transform: translate3d(-18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.is-slide-entering { animation: slideFluidIn 0.24s ease-in-out; }
+.is-slide-next { animation: slideNextIn 0.26s ease-in-out; }
+.is-slide-prev { animation: slidePrevIn 0.26s ease-in-out; }
+
+/* Smooth panel, bar & card reveal (eliminates abrupt pop-in) */
+@keyframes panelFluidIn {
   from {
-    opacity: 0.4;
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
-.is-slide-entering {
-  animation: slideFluidIn 0.26s ease-in-out;
+.is-panel-entering,
+.rm-laser-bar:not(.hidden),
+.rm-note-panel:not(.hidden),
+.rv-hint-pill:not(.hidden),
+.rm-card-hint:not(.hidden) {
+  animation: panelFluidIn 0.22s ease-in-out both;
 }
 
-/* Smooth modal & join card pop-in */
+/* Smooth modal & fullscreen open AND close */
+@keyframes backdropFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes backdropFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
 @keyframes modalFluidIn {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: translate3d(0, 14px, 0) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes modalFluidOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
   }
 }
 .modal:not(.hidden),
 .rm-join:not(.hidden) {
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
-  transition: opacity 0.24s ease-in-out, backdrop-filter 0.24s ease-in-out;
+  animation: backdropFadeIn 0.22s ease-in-out both;
 }
 .modal:not(.hidden) .modal-card,
 .rm-join:not(.hidden) .rm-join-card {
-  animation: modalFluidIn 0.28s ease-in-out both;
+  animation: modalFluidIn 0.26s ease-in-out both;
+}
+.modal.is-closing,
+.fs-modal.is-closing {
+  animation: backdropFadeOut 0.18s ease-in-out both !important;
+  pointer-events: none;
+}
+.modal.is-closing .modal-card {
+  animation: modalFluidOut 0.18s ease-in-out both !important;
+}
+.fs-modal:not(.hidden) {
+  animation: backdropFadeIn 0.22s ease-in-out both;
 }
 
-/* Smooth toast notification */
+/* Smooth toast show AND hide */
 @keyframes toastFluidIn {
   from {
     opacity: 0;
-    transform: translate(-50%, -8px) scale(0.96);
+    transform: translate3d(-50%, -10px, 0) scale(0.95);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+}
+@keyframes toastFluidOut {
+  from {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-50%, -8px, 0) scale(0.95);
   }
 }
 .toast:not(.hidden) {
   animation: toastFluidIn 0.24s ease-in-out both;
 }
+.toast.is-closing {
+  animation: toastFluidOut 0.18s ease-in-out both !important;
+}
 
-/* Smooth ease-in-out micro-interactions on buttons, inputs, tabs & cards */
+/* Global tactile button motion (smooth press-spring + tap pulse on every button) */
+@keyframes btnTapPulse {
+  0% { transform: scale(1); }
+  40% { transform: scale(0.94); }
+  100% { transform: scale(1); }
+}
 .btn,
 .input,
 .select,
@@ -1789,7 +1859,10 @@ body.mode-remote {
 .display-card,
 .slide-item,
 .deck-item,
-.zoom-badge {
+.sorter-card,
+.zoom-badge,
+.dc-remove,
+.btn-danger-icon {
   transition:
     transform 0.2s ease-in-out,
     background-color 0.2s ease-in-out,
@@ -1798,26 +1871,49 @@ body.mode-remote {
     box-shadow 0.22s ease-in-out,
     opacity 0.2s ease-in-out;
 }
+button.is-tapped {
+  animation: btnTapPulse 0.22s ease-in-out;
+}
+@media (hover: hover) {
+  .btn:hover:not(:disabled),
+  .rm-nav-btn:hover:not(:disabled),
+  .rm-sec-btn:hover:not(:disabled),
+  .rv-nav-btn:hover:not(:disabled),
+  .rv-follow-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
+  }
+  .btn-primary:hover:not(:disabled),
+  .rm-nav-btn.primary:hover:not(:disabled) {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+  }
+  .rv-tool-btn:hover:not(.active) {
+    transform: translateY(-1px);
+  }
+  .display-card:hover,
+  .slide-item:hover,
+  .deck-item:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.06);
+  }
+}
 .rm-nav-btn:active:not(:disabled),
 .rm-sec-btn:active:not(:disabled),
 .rv-nav-btn:active:not(:disabled),
 .rv-follow-btn:active:not(:disabled),
 .mpt-btn:active,
 .btn:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.955);
 }
 .rv-tool-btn.active {
   transform: translateY(-1px);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
 }
 .rv-size-dot i {
   transition: transform 0.22s ease-in-out;
 }
 .rv-size-dot.active i {
-  transform: scale(1.08);
-}
-.display-card:hover,
-.slide-item:hover {
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+  transform: scale(1.12);
 }
 .projector-hud,
 .fs-hud {
