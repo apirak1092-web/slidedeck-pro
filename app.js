@@ -7,7 +7,7 @@
   const CHANNEL_NAME = 'slidedeck_pro_v1';
   const NOTES_KEY = 'slidedeck_notes_v1';
   const BASE_URL_KEY = 'slidedeck_qr_base_v1';
-  const MAX_STAGE_CACHE = 6;
+  const MAX_STAGE_CACHE = 4;
   const MAX_REMOTE_PREVIEW_CACHE = 16;
   const TRAIL_TTL_MS = 380;
 
@@ -328,8 +328,8 @@
 
   function computeEffDpr(stageW, stageH) {
     const dpr = window.devicePixelRatio || 1;
-    const target = dpr < 1.5 ? 2 : Math.min(dpr, 2.5);
-    const cap = Math.min(3840 / Math.max(1, stageW), 2160 / Math.max(1, stageH));
+    const target = Math.min(Math.max(1.5, dpr), 2);
+    const cap = Math.min(2560 / Math.max(1, stageW), 1440 / Math.max(1, stageH));
     return Math.max(1, Math.min(target, cap));
   }
 
@@ -613,8 +613,8 @@
 
     renderDeckList();
     renderDisplayCards();
-    renderSlidePlaylist();
     refreshActiveViews();
+    renderSlidePlaylist();
   }
 
   async function deleteDeck(deckId) {
@@ -1029,7 +1029,7 @@
     if (d.id === state.activeDisplayId) updateVideoButtons(d);
   }
 
-  async function renderPdfToCanvas({ doc, deckId, pageNum, canvas, overlayCanvas, videoLayer, display, wrap, zoom, panX, panY, surround, genRef, taskRef, setRect, setOrig, drawOverlayFn }) {
+  async function renderPdfToCanvas({ doc, deckId, pageNum, canvas, overlayCanvas, videoLayer, display, wrap, zoom, panX, panY, surround, genRef, taskRef, setRect, setOrig, drawOverlayFn, onPainted }) {
     if (!doc || !wrap) {
       const ctx = canvas.getContext('2d');
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1067,7 +1067,7 @@
                 canvas.width = bw;
                 canvas.height = bh;
               }
-              const bctx = canvas.getContext('2d', { alpha: false });
+              const bctx = canvas.getContext('2d');
               bctx.fillStyle = surround;
               bctx.fillRect(0, 0, bw, bh);
               bctx.imageSmoothingEnabled = false;
@@ -1077,6 +1077,7 @@
               setRect(rect);
               syncVideoLayer(videoLayer, doc, deckId, clampedPage, rect, display);
               if (drawOverlayFn) drawOverlayFn();
+              if (onPainted) onPainted();
               return;
             }
           }
@@ -1116,7 +1117,7 @@
             canvas.width = bw;
             canvas.height = bh;
           }
-          const bctx = canvas.getContext('2d', { alpha: false });
+          const bctx = canvas.getContext('2d');
           bctx.fillStyle = surround;
           bctx.fillRect(0, 0, bw, bh);
           bctx.imageSmoothingEnabled = false;
@@ -1126,6 +1127,7 @@
           setRect(rect);
           syncVideoLayer(videoLayer, doc, deckId, clampedPage, rect, display);
           if (drawOverlayFn) drawOverlayFn();
+          if (onPainted) onPainted();
           if (!isBaseZoom) { slideCanvas.width = 0; slideCanvas.height = 0; }
         } else {
           slideCanvas.width = 0;
@@ -1174,7 +1176,7 @@
             canvas.width = bw;
             canvas.height = bh;
           }
-          const bctx = canvas.getContext('2d', { alpha: false });
+          const bctx = canvas.getContext('2d');
           bctx.fillStyle = surround;
           bctx.fillRect(0, 0, bw, bh);
           bctx.imageSmoothingEnabled = false;
@@ -1184,6 +1186,7 @@
           setRect(rect);
           syncVideoLayer(videoLayer, doc, deckId, clampedPage, rect, display);
           if (drawOverlayFn) drawOverlayFn();
+          if (onPainted) onPainted();
         } else {
           slideCanvas.width = 0;
           slideCanvas.height = 0;
@@ -1216,7 +1219,7 @@
             canvas.width = bw;
             canvas.height = bh;
           }
-          const bctx = canvas.getContext('2d', { alpha: false });
+          const bctx = canvas.getContext('2d');
           bctx.imageSmoothingEnabled = false;
           bctx.drawImage(tmp, 0, 0);
           canvas.style.transform = '';
@@ -1224,6 +1227,7 @@
           setRect(rect);
           syncVideoLayer(videoLayer, doc, deckId, clampedPage, rect, display);
           if (drawOverlayFn) drawOverlayFn();
+          if (onPainted) onPainted();
         }
         tmp.width = 0;
         tmp.height = 0;
@@ -1405,6 +1409,13 @@
     el.classList.remove('is-slide-entering');
     void el.offsetWidth;
     el.classList.add('is-slide-entering');
+    clearTimeout(el._fluidTimer);
+    const cleanup = () => {
+      el.classList.remove('is-slide-entering');
+      el.removeEventListener('animationend', cleanup);
+    };
+    el.addEventListener('animationend', cleanup, { once: true });
+    el._fluidTimer = setTimeout(cleanup, 250);
   }
 
   let lastMainStageKey = '';
@@ -1414,10 +1425,8 @@
     updateStageToolbar();
 
     const slideSig = deck ? `${d.id}:${deck.id}:${d.page}` : '';
-    if (slideSig && slideSig !== lastMainStageKey) {
-      lastMainStageKey = slideSig;
-      triggerFluidSlide(dom.baseCanvas);
-    }
+    const didSlideChange = !!(slideSig && slideSig !== lastMainStageKey);
+    if (didSlideChange) lastMainStageKey = slideSig;
 
     const doc = deck ? pdfDocs.get(deck.id) : null;
     renderPdfToCanvas({
@@ -1444,7 +1453,10 @@
         if (r) { d.panX = r.panX; d.panY = r.panY; }
       },
       setOrig: (o) => { stageOrig = o; },
-      drawOverlayFn: () => drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d)
+      drawOverlayFn: () => drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d),
+      onPainted: () => {
+        if (didSlideChange) triggerFluidSlide(dom.baseCanvas);
+      }
     });
 
     renderNextPreview(d, doc);
@@ -1498,6 +1510,7 @@
     dom.nextPreviewLabel.textContent = `หน้า ${d.page + 1}`;
     try {
       const box = canvas.getBoundingClientRect();
+      if (box.width < 10 || box.height < 10) return;
       const w = Math.max(240, Math.round(box.width * 2));
       const h = Math.max(135, Math.round(box.height * 2));
       canvas.width = w;
@@ -1528,6 +1541,8 @@
       const vp = page.getViewport({ scale });
       const tx = Math.round((w - vp.width) / 2);
       const ty = Math.round((h - vp.height) / 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(tx, ty, Math.ceil(vp.width), Math.ceil(vp.height));
       const task = page.render({ canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, tx, ty] });
       nextTask = task;
       await task.promise;
@@ -1536,10 +1551,16 @@
     }
   }
 
-  // Thumbnail queue (keeps RAM low on large PDFs/PPTXs)
+  // Thumbnail queue (keeps RAM low & defers slightly so main stage always renders first)
+  let thumbStartTimer = null;
   function enqueueThumb(canvas, doc, pageNum, maxWidth = 180) {
     thumbQueue.push({ canvas, doc, pageNum, maxWidth });
-    if (!thumbRunning) pumpThumbs();
+    if (!thumbRunning && !thumbStartTimer) {
+      thumbStartTimer = setTimeout(() => {
+        thumbStartTimer = null;
+        if (!thumbRunning && thumbQueue.length > 0) pumpThumbs();
+      }, 180);
+    }
   }
 
   async function pumpThumbs() {
@@ -4494,22 +4515,32 @@
     bindStagePointers(dom.stageWrap, dom.overlayCanvas, dom.baseCanvas, () => stageRect, () => stageOrig, false);
     bindStagePointers(dom.fsWrap, dom.fsOverlayCanvas, dom.fsBaseCanvas, () => fsRect, () => fsOrig, true);
 
-    const scheduleStageResize = () => {
+    let lastStageW = 0;
+    let lastStageH = 0;
+    const scheduleStageResize = (force = false) => {
       if (!dom.remoteApp.classList.contains('hidden') || !dom.reviewerApp.classList.contains('hidden')) return;
+      const w = dom.stageWrap.clientWidth;
+      const h = dom.stageWrap.clientHeight;
+      if (!force && w > 0 && h > 0 && Math.abs(w - lastStageW) < 2 && Math.abs(h - lastStageH) < 2) return;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
+        const nw = dom.stageWrap.clientWidth;
+        const nh = dom.stageWrap.clientHeight;
+        if (!force && nw > 0 && nh > 0 && Math.abs(nw - lastStageW) < 2 && Math.abs(nh - lastStageH) < 2) return;
+        lastStageW = nw;
+        lastStageH = nh;
         renderMainStage();
         if (!dom.fsModal.classList.contains('hidden')) renderFullscreenStage();
       }, 100);
     };
 
     if ('ResizeObserver' in window) {
-      new ResizeObserver(scheduleStageResize).observe(dom.stageWrap);
+      new ResizeObserver(() => scheduleStageResize(false)).observe(dom.stageWrap);
       new ResizeObserver(() => {
-        if (!dom.fsModal.classList.contains('hidden')) scheduleStageResize();
+        if (!dom.fsModal.classList.contains('hidden')) scheduleStageResize(true);
       }).observe(dom.fsWrap);
     } else {
-      window.addEventListener('resize', scheduleStageResize);
+      window.addEventListener('resize', () => scheduleStageResize(false));
     }
   }
 
