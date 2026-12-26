@@ -55,8 +55,6 @@
     btnUndo: $('btnUndo'),
     btnClearDraw: $('btnClearDraw'),
     btnLock: $('btnLock'),
-    btnBlack: $('btnBlack'),
-    btnWhite: $('btnWhite'),
     btnFullModal: $('btnFullModal'),
     displayCards: $('displayCards'),
     btnAddDisplay: $('btnAddDisplay'),
@@ -71,8 +69,6 @@
     fsBaseCanvas: $('fsBaseCanvas'),
     fsVideoLayer: $('fsVideoLayer'),
     fsOverlayCanvas: $('fsOverlayCanvas'),
-    fsBlackMask: $('fsBlackMask'),
-    fsWhiteMask: $('fsWhiteMask'),
     fsPageInfo: $('fsPageInfo'),
     fsPrev: $('fsPrev'),
     fsNext: $('fsNext'),
@@ -81,7 +77,6 @@
     fsZoomReset: $('fsZoomReset'),
     fsZoomIn: $('fsZoomIn'),
     fsLock: $('fsLock'),
-    fsBlack: $('fsBlack'),
     fsClose: $('fsClose'),
     sorterModal: $('sorterModal'),
     sorterTitle: $('sorterTitle'),
@@ -130,7 +125,6 @@
     rmNoteScreenLabel: $('rmNoteScreenLabel'),
     rmNoteText: $('rmNoteText'),
     rmPrev: $('rmPrev'),
-    rmBlack: $('rmBlack'),
     rmLock: $('rmLock'),
     rmNext: $('rmNext'),
     // Teacher / Reviewer App
@@ -514,16 +508,6 @@
             break;
           case 'TOGGLE_LOCK':
             d.locked = !d.locked;
-            onDisplayChanged(d, false, false);
-            break;
-          case 'TOGGLE_BLACK':
-            d.black = !d.black;
-            if (d.black) d.white = false;
-            onDisplayChanged(d, false, false);
-            break;
-          case 'TOGGLE_WHITE':
-            d.white = !d.white;
-            if (d.white) d.black = false;
             onDisplayChanged(d, false, false);
             break;
           case 'VIDEO_SYNC':
@@ -1399,8 +1383,6 @@
     dom.pageCounter.textContent = deck ? `${d.page} / ${deck.pageCount}` : '0 / 0';
     dom.btnZoomReset.textContent = `${Math.round(d.zoom * 100)}%`;
     dom.btnLock.classList.toggle('is-active', d.locked);
-    dom.btnBlack.classList.toggle('is-active', d.black);
-    dom.btnWhite.classList.toggle('is-active', d.white);
     dom.btnLaser.classList.toggle('is-active', state.tool === 'laser');
     dom.desktopLaserStyle?.classList.toggle('hidden', state.tool !== 'laser');
     dom.btnPen.classList.toggle('is-active', state.tool === 'pen');
@@ -1415,16 +1397,27 @@
       dom.fsPageInfo.textContent = deck ? `${d.page} / ${deck.pageCount}` : '0 / 0';
       dom.fsZoomReset.textContent = `${Math.round(d.zoom * 100)}%`;
       dom.fsLock.classList.toggle('is-active', d.locked);
-      dom.fsBlack.classList.toggle('is-active', d.black);
-      dom.fsBlackMask?.classList.toggle('hidden', !d.black);
-      dom.fsWhiteMask?.classList.toggle('hidden', !d.white || d.black);
     }
   }
 
+  function triggerFluidSlide(el) {
+    if (!el) return;
+    el.classList.remove('is-slide-entering');
+    void el.offsetWidth;
+    el.classList.add('is-slide-entering');
+  }
+
+  let lastMainStageKey = '';
   function renderMainStage() {
     const d = getActiveDisplay();
     const deck = getDeckById(d.deckId);
     updateStageToolbar();
+
+    const slideSig = deck ? `${d.id}:${deck.id}:${d.page}` : '';
+    if (slideSig && slideSig !== lastMainStageKey) {
+      lastMainStageKey = slideSig;
+      triggerFluidSlide(dom.baseCanvas);
+    }
 
     const doc = deck ? pdfDocs.get(deck.id) : null;
     renderPdfToCanvas({
@@ -1464,9 +1457,6 @@
     dom.fsPageInfo.textContent = deck ? `${d.page} / ${deck.pageCount}` : '0 / 0';
     dom.fsZoomReset.textContent = `${Math.round(d.zoom * 100)}%`;
     dom.fsLock.classList.toggle('is-active', d.locked);
-    dom.fsBlack.classList.toggle('is-active', d.black);
-    dom.fsBlackMask?.classList.toggle('hidden', !d.black);
-    dom.fsWhiteMask?.classList.toggle('hidden', !d.white || d.black);
     updateVideoButtons(d);
 
     const doc = deck ? pdfDocs.get(deck.id) : null;
@@ -2620,11 +2610,6 @@
           d.locked = !d.locked;
           onDisplayChanged(d, false, false);
           break;
-        case 'BLACK':
-          d.black = !d.black;
-          if (d.black) d.white = false;
-          onDisplayChanged(d, false, false);
-          break;
         case 'VIDEO_TOGGLE':
           toggleDisplayVideo(d, cmd.videoIndex || 0);
           break;
@@ -2782,7 +2767,6 @@
     const targetId = getRemoteNoteDisplayId();
     const scr = ensureRemoteScreenState(targetId);
     dom.rmLock.classList.toggle('is-active', !!scr.locked);
-    dom.rmBlack.classList.toggle('is-active', !!scr.black);
   }
 
   function updateRemoteCardHighlights() {
@@ -2884,7 +2868,6 @@
 
     refs.pageInfo.textContent = scr.total > 0 ? `${scr.page} / ${scr.total}` : '0 / 0';
     refs.lockFlag.classList.toggle('hidden', !scr.locked);
-    refs.blackFlag.classList.toggle('hidden', !scr.black);
     if (refs.videoBtn) {
       refs.videoBtn.classList.toggle('hidden', !scr.hasVideo);
       refs.videoBtn.classList.toggle('is-playing', !!scr.videoPlaying);
@@ -2897,6 +2880,7 @@
         refs.img.classList.remove('hidden');
         refs.empty.classList.add('hidden');
         refs.img.src = scr.dataUrl;
+        triggerFluidSlide(refs.img);
         if (refs.img.complete && refs.img.naturalWidth > 0) {
           applyCardPreviewTransform(id);
         }
@@ -2925,7 +2909,6 @@
           <span class="rm-card-page">0 / 0</span>
           <div class="rm-card-flags">
             <span class="rm-flag rm-flag-lock hidden">ปักหมุด</span>
-            <span class="rm-flag rm-flag-black hidden">จอดำ</span>
           </div>
         </div>
         <div class="rm-card-zoom">
@@ -2948,7 +2931,6 @@
       head: card.querySelector('.rm-card-head'),
       pageInfo: card.querySelector('.rm-card-page'),
       lockFlag: card.querySelector('.rm-flag-lock'),
-      blackFlag: card.querySelector('.rm-flag-black'),
       videoBtn: card.querySelector('.rm-video-btn'),
       zoomOut: card.querySelector('.rm-c-zout'),
       zoomReset: card.querySelector('.rm-c-zreset'),
@@ -3429,7 +3411,6 @@
 
     dom.rmPrev.addEventListener('click', () => { buzz(); sendRemote({ type: 'STEP', delta: -1 }); });
     dom.rmNext.addEventListener('click', () => { buzz(); sendRemote({ type: 'STEP', delta: 1 }); });
-    dom.rmBlack.addEventListener('click', () => { buzz(); sendRemote({ type: 'BLACK' }); });
     dom.rmLock.addEventListener('click', () => { buzz(); sendRemote({ type: 'LOCK' }); });
 
     // Re-apply preview transforms cleanly on orientation/viewport resize
@@ -3599,7 +3580,9 @@
     updateReviewerHint();
   }
 
-  function drawReviewerCanvas() {
+  let rvCanvasRafId = 0;
+  function drawReviewerCanvasNow() {
+    rvCanvasRafId = 0;
     if (dom.reviewerApp.classList.contains('hidden')) return;
     const rv = state.reviewerClient;
     const scr = ensureReviewerScreen(rv.viewDisplay);
@@ -3625,6 +3608,11 @@
       else list.push(rv.localDraft);
     }
     drawStrokesList(ctx, rect, list);
+  }
+
+  function drawReviewerCanvas() {
+    if (rvCanvasRafId) return;
+    rvCanvasRafId = requestAnimationFrame(drawReviewerCanvasNow);
   }
 
   function renderReviewerStage() {
@@ -3653,7 +3641,10 @@
       dom.rvSlideImg.onload = () => applyReviewerTransform();
       dom.rvSlideImg.classList.remove('hidden');
       dom.rvSlideEmpty.classList.add('hidden');
-      if (dom.rvSlideImg.src !== scr.dataUrl) dom.rvSlideImg.src = scr.dataUrl;
+      if (dom.rvSlideImg.src !== scr.dataUrl) {
+        dom.rvSlideImg.src = scr.dataUrl;
+        triggerFluidSlide(dom.rvSlideImg);
+      }
       if (dom.rvSlideImg.complete && dom.rvSlideImg.naturalWidth > 0) applyReviewerTransform();
     } else {
       dom.rvSlideImg.classList.add('hidden');
@@ -3980,6 +3971,7 @@
           fitW: rect.fitW || dom.rvStageWrap.clientWidth,
           fitH: rect.fitH || dom.rvStageWrap.clientHeight
         };
+        dom.rvSlideImg.classList.add('is-interacting');
         return;
       }
 
@@ -3989,6 +3981,7 @@
       if (rv.tool === 'hand') {
         const now = Date.now();
         if (now - lastHandTap < 270) {
+          dom.rvSlideImg.classList.remove('is-interacting');
           setReviewerZoom(rv.zoom > 1.05 ? 1 : 2);
           lastHandTap = 0;
           return;
@@ -4005,6 +3998,7 @@
           fitH: rect.fitH || dom.rvStageWrap.clientHeight
         };
         dom.rvStageWrap.classList.add('is-panning');
+        dom.rvSlideImg.classList.add('is-interacting');
         return;
       }
 
@@ -4143,6 +4137,9 @@
       if (panState && panState.pointerId === e.pointerId) {
         panState = null;
         dom.rvStageWrap.classList.remove('is-panning');
+      }
+      if (!pinchState && !panState) {
+        dom.rvSlideImg.classList.remove('is-interacting');
       }
 
       if (drawPointerId !== e.pointerId) return;
@@ -4363,8 +4360,6 @@
     });
 
     dom.btnLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, false); });
-    dom.btnBlack.addEventListener('click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false, false); });
-    dom.btnWhite.addEventListener('click', () => { const d = getActiveDisplay(); d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, false, false); });
 
     dom.btnFullModal.addEventListener('click', () => {
       dom.fsModal.classList.remove('hidden');
@@ -4382,7 +4377,6 @@
     dom.fsZoomReset.addEventListener('click', () => { const d = getActiveDisplay(); setZoomAt(d, 1, undefined, undefined, dom.fsWrap, fsRect, fsOrig); });
     dom.fsZoomIn.addEventListener('click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.fsWrap, fsRect, fsOrig); });
     dom.fsLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, false); });
-    dom.fsBlack.addEventListener('click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false, false); });
 
     dom.btnAddDisplay.addEventListener('click', () => {
       if (state.displays.length >= 8) {
@@ -4444,7 +4438,7 @@
           dom.desktopApp.dataset.mobileView = view;
           mobileTabs.forEach((b) => b.classList.toggle('active', b === btn));
           if (view === 'stage') {
-            requestAnimationFrame(() => renderActiveStage());
+            requestAnimationFrame(() => renderMainStage());
           }
         });
       });
@@ -4480,14 +4474,6 @@
         toggleDisplayVideo(d, 0);
       } else if (e.code === 'KeyL') {
         d.locked = !d.locked;
-        onDisplayChanged(d, false, false);
-      } else if (e.code === 'KeyB') {
-        d.black = !d.black;
-        if (d.black) d.white = false;
-        onDisplayChanged(d, false, false);
-      } else if (e.code === 'KeyW') {
-        d.white = !d.white;
-        if (d.white) d.black = false;
         onDisplayChanged(d, false, false);
       } else if (e.code === 'KeyP') {
         state.tool = state.tool === 'laser' ? 'none' : 'laser';

@@ -568,9 +568,6 @@ html, body {
 }
 .projector-empty-title { font-size: 20px; font-weight: 700; }
 .projector-empty-sub { font-size: 13px; color: #a1a1aa; max-width: 420px; line-height: 1.5; }
-.screen-mask { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
-.mask-black { background: #000; }
-.mask-white { background: #fff; }
 .projector-hud {
   position: fixed;
   bottom: 18px;
@@ -893,10 +890,6 @@ body.mode-remote {
   color: #92400e;
   border: 1px solid #fcd34d;
 }
-.rm-flag-black {
-  background: #18181b;
-  color: #fff;
-}
 .rm-card-zoom {
   display: flex;
   align-items: center;
@@ -1047,8 +1040,8 @@ body.mode-remote {
   border-top: 1px solid var(--border);
   padding: 8px 10px 10px;
   display: grid;
-  grid-template-columns: 1.25fr 0.72fr 0.72fr 1.25fr;
-  gap: 6px;
+  grid-template-columns: 1.3fr 0.85fr 1.3fr;
+  gap: 8px;
 }
 .rm-nav-btn, .rm-sec-btn {
   height: 50px;
@@ -1704,6 +1697,130 @@ body.mode-remote {
   }
   .rv-nav-btn { font-size: 12px; }
   .rv-follow-btn { font-size: 10px; padding: 0 6px; }
-  .rm-bottom { grid-template-columns: 1.15fr 0.72fr 0.72fr 1.15fr; }
+  .rm-bottom { grid-template-columns: 1.25fr 0.8fr 1.25fr; }
   .rm-nav-btn { font-size: 12px; }
+}
+
+/* ================= FLUID ANIMATIONS & SMOOTH MOVEMENT ================= */
+:root {
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Smooth spring zoom/pan glide on button/wheel/double-tap, instant 1:1 while fingers touch (.is-interacting) */
+.rv-slide-img,
+.rm-card-img {
+  transition: transform 0.24s var(--ease-fluid), opacity 0.2s ease;
+  will-change: transform;
+}
+.rv-slide-img.is-interacting,
+.rv-stage-wrap.is-panning .rv-slide-img,
+.rm-card-viewport.is-panning .rm-card-img {
+  transition: none !important;
+}
+
+/* Fluid slide transition (cross-fade + micro-scale, zero layout shift) */
+@keyframes slideFluidIn {
+  from {
+    opacity: 0.35;
+    filter: blur(0.4px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+.is-slide-entering {
+  animation: slideFluidIn 0.22s var(--ease-fluid) both;
+}
+
+/* Fluid modal & join card pop-in */
+@keyframes modalFluidIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.modal:not(.hidden),
+.rm-join:not(.hidden) {
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+.modal:not(.hidden) .modal-card,
+.rm-join:not(.hidden) .rm-join-card {
+  animation: modalFluidIn 0.26s var(--ease-fluid) both;
+}
+
+/* Fluid toast notification */
+@keyframes toastFluidIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+.toast:not(.hidden) {
+  animation: toastFluidIn 0.22s var(--ease-fluid) both;
+}
+
+/* Tactile spring micro-interactions on buttons & cards */
+.btn,
+.rm-nav-btn,
+.rm-sec-btn,
+.rm-target-btn,
+.rm-mode-btn,
+.rm-mini-btn,
+.rv-tool-btn,
+.rv-size-dot,
+.rv-follow-btn,
+.mpt-btn,
+.display-card,
+.slide-item,
+.deck-item {
+  transition:
+    transform 0.16s var(--ease-fluid),
+    background-color 0.18s var(--ease-fluid),
+    border-color 0.18s var(--ease-fluid),
+    color 0.18s var(--ease-fluid),
+    box-shadow 0.2s var(--ease-fluid),
+    opacity 0.18s ease;
+}
+.rm-nav-btn:active:not(:disabled),
+.rm-sec-btn:active:not(:disabled),
+.rv-nav-btn:active:not(:disabled),
+.rv-follow-btn:active:not(:disabled),
+.mpt-btn:active,
+.btn:active:not(:disabled) {
+  transform: scale(0.965);
+}
+.rv-tool-btn.active {
+  transform: translateY(-1px);
+}
+.rv-size-dot.active i {
+  transform: scale(1.08);
+  transition: transform 0.2s var(--ease-spring);
+}
+.display-card:hover,
+.slide-item:hover {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+}
+.projector-hud,
+.fs-hud {
+  transition: opacity 0.24s var(--ease-fluid), transform 0.24s var(--ease-fluid);
+}
+
+/* Respect accessibility reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
