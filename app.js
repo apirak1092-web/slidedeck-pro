@@ -281,11 +281,32 @@
     return Math.max(min, Math.min(max, v));
   }
 
+  function openAnimated(el) {
+    if (!el) return;
+    clearTimeout(el._closeTimer);
+    el.classList.remove('is-closing');
+    el.classList.remove('hidden');
+  }
+
+  function closeAnimated(el, onDone) {
+    if (!el || el.classList.contains('hidden')) {
+      if (onDone) onDone();
+      return;
+    }
+    clearTimeout(el._closeTimer);
+    el.classList.add('is-closing');
+    el._closeTimer = setTimeout(() => {
+      el.classList.remove('is-closing');
+      el.classList.add('hidden');
+      if (onDone) onDone();
+    }, 180);
+  }
+
   function showToast(msg) {
     dom.toast.textContent = msg;
-    dom.toast.classList.remove('hidden');
+    openAnimated(dom.toast);
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => dom.toast.classList.add('hidden'), 2200);
+    toastTimer = setTimeout(() => closeAnimated(dom.toast), 2200);
   }
 
   function getActiveDisplay() {
@@ -1404,29 +1425,41 @@
     }
   }
 
-  function triggerFluidSlide(el) {
+  function triggerFluidSlide(el, dir = 0) {
     if (!el) return;
-    el.classList.remove('is-slide-entering');
+    const cls = dir > 0 ? 'is-slide-next' : (dir < 0 ? 'is-slide-prev' : 'is-slide-entering');
+    el.classList.remove('is-slide-entering', 'is-slide-next', 'is-slide-prev');
     void el.offsetWidth;
-    el.classList.add('is-slide-entering');
+    el.classList.add(cls);
     clearTimeout(el._fluidTimer);
     const cleanup = () => {
-      el.classList.remove('is-slide-entering');
+      el.classList.remove('is-slide-entering', 'is-slide-next', 'is-slide-prev');
       el.removeEventListener('animationend', cleanup);
     };
     el.addEventListener('animationend', cleanup, { once: true });
-    el._fluidTimer = setTimeout(cleanup, 250);
+    el._fluidTimer = setTimeout(cleanup, 300);
   }
 
   let lastMainStageKey = '';
+  let lastMainStageDeck = '';
+  let lastMainStagePage = 0;
   function renderMainStage() {
     const d = getActiveDisplay();
     const deck = getDeckById(d.deckId);
     updateStageToolbar();
 
-    const slideSig = deck ? `${d.id}:${deck.id}:${d.page}` : '';
+    const deckSig = deck ? `${d.id}:${deck.id}` : '';
+    const slideSig = deck ? `${deckSig}:${d.page}` : '';
     const didSlideChange = !!(slideSig && slideSig !== lastMainStageKey);
-    if (didSlideChange) lastMainStageKey = slideSig;
+    let slideDir = 0;
+    if (didSlideChange) {
+      if (deckSig === lastMainStageDeck && lastMainStagePage > 0) {
+        slideDir = d.page > lastMainStagePage ? 1 : (d.page < lastMainStagePage ? -1 : 0);
+      }
+      lastMainStageKey = slideSig;
+      lastMainStageDeck = deckSig;
+      lastMainStagePage = d.page;
+    }
 
     const doc = deck ? pdfDocs.get(deck.id) : null;
     renderPdfToCanvas({
@@ -1455,7 +1488,7 @@
       setOrig: (o) => { stageOrig = o; },
       drawOverlayFn: () => drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d),
       onPainted: () => {
-        if (didSlideChange) triggerFluidSlide(dom.baseCanvas);
+        if (didSlideChange) triggerFluidSlide(dom.baseCanvas, slideDir);
       }
     });
 
@@ -3636,6 +3669,8 @@
     rvCanvasRafId = requestAnimationFrame(drawReviewerCanvasNow);
   }
 
+  let lastRvDisplay = '';
+  let lastRvPage = 0;
   function renderReviewerStage() {
     const rv = state.reviewerClient;
     const scr = ensureReviewerScreen(rv.viewDisplay);
@@ -3663,8 +3698,14 @@
       dom.rvSlideImg.classList.remove('hidden');
       dom.rvSlideEmpty.classList.add('hidden');
       if (dom.rvSlideImg.src !== scr.dataUrl) {
+        let dir = 0;
+        if (rv.viewDisplay === lastRvDisplay && lastRvPage > 0 && scr.page !== lastRvPage) {
+          dir = scr.page > lastRvPage ? 1 : -1;
+        }
+        lastRvDisplay = rv.viewDisplay;
+        lastRvPage = scr.page;
         dom.rvSlideImg.src = scr.dataUrl;
-        triggerFluidSlide(dom.rvSlideImg);
+        triggerFluidSlide(dom.rvSlideImg, dir);
       }
       if (dom.rvSlideImg.complete && dom.rvSlideImg.naturalWidth > 0) applyReviewerTransform();
     } else {
@@ -4260,15 +4301,15 @@
     dom.btnDetectScreens.addEventListener('click', detectScreens);
     dom.btnWakeLock.addEventListener('click', toggleWakeLock);
     dom.btnSlideSorter.addEventListener('click', openSlideSorter);
-    dom.sorterClose.addEventListener('click', () => dom.sorterModal.classList.add('hidden'));
+    dom.sorterClose.addEventListener('click', () => closeAnimated(dom.sorterModal));
 
     dom.btnMobileModal.addEventListener('click', () => {
       dom.customBaseUrl.value = getDefaultBaseUrl();
       renderQrCode();
       ensureHostPeer();
-      dom.mobileModal.classList.remove('hidden');
+      openAnimated(dom.mobileModal);
     });
-    dom.mobileClose.addEventListener('click', () => dom.mobileModal.classList.add('hidden'));
+    dom.mobileClose.addEventListener('click', () => closeAnimated(dom.mobileModal));
 
     // Separate Teacher / Reviewer QR Modal
     dom.btnReviewerModal.addEventListener('click', () => {
@@ -4276,9 +4317,9 @@
       renderReviewerQrCode();
       renderReviewerUsersUi();
       ensureHostPeer();
-      dom.reviewerModal.classList.remove('hidden');
+      openAnimated(dom.reviewerModal);
     });
-    dom.reviewerClose.addEventListener('click', () => dom.reviewerModal.classList.add('hidden'));
+    dom.reviewerClose.addEventListener('click', () => closeAnimated(dom.reviewerModal));
     dom.btnCopyRvUrl.addEventListener('click', async () => {
       const url = buildReviewerUrl();
       try {
@@ -4383,13 +4424,13 @@
     dom.btnLock.addEventListener('click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, false); });
 
     dom.btnFullModal.addEventListener('click', () => {
-      dom.fsModal.classList.remove('hidden');
+      openAnimated(dom.fsModal);
       dom.fsModal.focus();
       requestAnimationFrame(renderFullscreenStage);
     });
     dom.fsClose.addEventListener('click', () => {
       clearVideoLayer(dom.fsVideoLayer);
-      dom.fsModal.classList.add('hidden');
+      closeAnimated(dom.fsModal);
     });
     dom.fsPrev.addEventListener('click', () => stepDisplay(getActiveDisplay(), -1));
     dom.fsNext.addEventListener('click', () => stepDisplay(getActiveDisplay(), 1));
@@ -4449,7 +4490,18 @@
       dom.btnTimerToggle.textContent = 'เริ่ม';
     });
 
-    // Mobile Presenter bottom tab switcher (< 768px)
+    // Global tactile button motion feedback (smooth press pulse on every button click/tap)
+    document.addEventListener('pointerdown', (e) => {
+      const btn = e.target.closest('button:not(:disabled)');
+      if (!btn) return;
+      btn.classList.remove('is-tapped');
+      void btn.offsetWidth;
+      btn.classList.add('is-tapped');
+      clearTimeout(btn._tapTimer);
+      btn._tapTimer = setTimeout(() => btn.classList.remove('is-tapped'), 240);
+    }, { passive: true });
+
+    // Mobile Presenter bottom tab switcher (< 768px) with smooth panel reveal
     const mobileTabs = document.querySelectorAll('#mobilePanelTabs [data-mobile-tab]');
     if (mobileTabs.length) {
       dom.desktopApp.dataset.mobileView = 'stage';
@@ -4458,6 +4510,15 @@
           const view = btn.dataset.mobileTab || 'stage';
           dom.desktopApp.dataset.mobileView = view;
           mobileTabs.forEach((b) => b.classList.toggle('active', b === btn));
+          const panelSel = view === 'slides' ? '.panel-left' : (view === 'displays' ? '.panel-right' : '.stage-column');
+          const activePanel = dom.desktopApp.querySelector(panelSel);
+          if (activePanel) {
+            activePanel.classList.remove('is-panel-entering');
+            void activePanel.offsetWidth;
+            activePanel.classList.add('is-panel-entering');
+            clearTimeout(activePanel._panelTimer);
+            activePanel._panelTimer = setTimeout(() => activePanel.classList.remove('is-panel-entering'), 260);
+          }
           if (view === 'stage') {
             requestAnimationFrame(() => renderMainStage());
           }
@@ -4478,10 +4539,10 @@
       }
       if (e.code === 'Escape') {
         clearVideoLayer(dom.fsVideoLayer);
-        dom.fsModal.classList.add('hidden');
-        dom.sorterModal.classList.add('hidden');
-        dom.mobileModal.classList.add('hidden');
-        dom.reviewerModal.classList.add('hidden');
+        closeAnimated(dom.fsModal);
+        closeAnimated(dom.sorterModal);
+        closeAnimated(dom.mobileModal);
+        closeAnimated(dom.reviewerModal);
         return;
       }
       if (e.code === 'ArrowRight' || e.code === 'Space' || e.code === 'PageDown') {
